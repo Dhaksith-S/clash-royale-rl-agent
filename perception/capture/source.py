@@ -27,6 +27,9 @@ class Frame:
     """BGR uint8, (H, W, 3) -- OpenCV's native order, kept rather than
     converted so no copy happens on the hot path."""
 
+    captured_at: float | None = None
+    """Monotonic capture timestamp, when supplied by a live source."""
+
     @property
     def size(self) -> tuple[int, int]:
         """(width, height)."""

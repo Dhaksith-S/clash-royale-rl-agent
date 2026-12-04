@@ -56,7 +56,9 @@ MAX_CELL_UNITS = 5.0
 PLANE = BOARD_WIDTH * BOARD_HEIGHT
 SPATIAL_SIZE = NUM_CHANNELS * PLANE
 # Plus the opponent card-cycle blocks after the extra scalars.
+CYCLE_START = _E.CYCLE_START
 CYCLE_BLOCK_SIZE = _E.CYCLE_BLOCK_SIZE
+CYCLE_RECENCY_TAU_TICKS = _E.CYCLE_RECENCY_TAU_TICKS
 SCALAR_SIZE = (1 + HAND_SIZE + HAND_SIZE * NUM_CARD_IDS + NUM_EXTRA_SCALARS
                + CYCLE_BLOCK_SIZE)
 OBSERVATION_SIZE = SPATIAL_SIZE + SCALAR_SIZE
@@ -240,17 +242,25 @@ _BASE: np.ndarray | None = None
 _TOWERS: dict[str, TowerCells] | None = None
 
 
-def encode(state, *, card_table_=None) -> np.ndarray:
+def encode(state, *, card_table_=None, opponent_plays=None) -> np.ndarray:
     """A GameState -> one observation vector, from our side (team 0).
 
     Mirrors `ClashEnv::extractObservationForTeam(0)`: the HP channels assign,
     CH_COUNT accumulates, every other attribute takes the max over units in a
-    cell.
+    cell. Team 0's vector also carries what team 1 has played: a seen flag
+    per card and its recency, aged from the play until now.
 
-    The opponent card-cycle blocks are left zero ("nothing shown yet"):
-    GameState carries no play history. The live mirror should instead call
-    `ClashEnv.note_played_card(1, card_id)` per opponent play and read the
-    observation off the engine.
+    The opponent card-cycle blocks are zero unless `opponent_plays` is given.
+    That argument is `(tick, card_sim_id)` pairs, oldest first, and fills the
+    blocks exactly as `ClashEnv.note_played_card(1, id)` does: seen = 1.0 once
+    the card has been played, recency = exp(-(now - last) / TAU) with the
+    LAST play of a card winning and the age clamped at zero. A wrong or
+    unknown id is skipped (it is not guessed into another card's slot), and a
+    tick in the future reads as age 0 rather than exp() > 1.0.
+
+    GameState itself carries no play history (spells spawn no body and the
+    sensor reports deployments separately); the live loop passes
+    `live/opponent_cycle.py`'s confirmed history here.
     """
     global _BASE, _TOWERS
     table = card_table_ if card_table_ is not None else card_table()
@@ -341,4 +351,23 @@ def encode(state, *, card_table_=None) -> np.ndarray:
     obs[e + 9] = (engine.elixir_multiplier_at_tick(
                       int(state.seconds_elapsed * TICKS_PER_SECOND))
                   / MAX_ELIXIR_MULTIPLIER)
+
+    if opponent_plays:
+        # Same normalisation the engine applies: one tick value per card, the
+        # most recent play, over the same TAU. Chronological input wins the
+        # last position, and a replayed older play never replaces a later one.
+        now_tick = int(round(state.seconds_elapsed * TICKS_PER_SECOND))
+        last: dict[int, int] = {}
+        for tick, card_id in opponent_plays:
+            card_id = int(card_id)
+            if not 0 <= card_id < NUM_CARD_IDS:
+                continue
+            tick = max(0, int(tick))
+            if card_id not in last or tick > last[card_id]:
+                last[card_id] = tick
+        for card_id, tick in last.items():
+            obs[CYCLE_START + card_id] = 1.0
+            age = max(0, now_tick - tick)
+            obs[CYCLE_START + NUM_CARD_IDS + card_id] = float(
+                np.exp(-age / CYCLE_RECENCY_TAU_TICKS))
     return obs

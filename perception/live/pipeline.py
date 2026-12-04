@@ -107,17 +107,7 @@ class Snapshot:
 
     game_state: Any
     captured_at: float
-    """perf_counter when the frame was RECEIVED -- before detection, not after.
-
-    Age has to start before the slow part or it understates by exactly the
-    detector's latency, which is the entire quantity of interest (~2.4 s live).
-
-    It is the receive time rather than the true capture instant, so it
-    under-counts by however long the surface sat in the source before being
-    read. That is bounded by the WGC inter-frame gap, measured at ~85 ms, and
-    is negligible against the detection time it exists to expose. Reaching into
-    the source's clock to close that gap would couple two time bases for a
-    3% correction."""
+    """Monotonic capture timestamp, or receive time if the source lacks it."""
 
     index: int
     detect_ms: float
@@ -212,12 +202,16 @@ class PerceptionWorker:
                 waited = time.perf_counter()
                 frame = self._source.read_new(timeout_s=1.0)
                 if frame is None:
+                    if getattr(self._source, "closed", False):
+                        break
                     # A timeout is not a wait to average in: no frame arrived
                     # at all, a different fault, and it would drag the median
                     # toward the timeout.
                     continue
-                captured_at = self.stages.time("0 wait for frame", waited)
-                started = captured_at
+                started = self.stages.time("0 wait for frame", waited)
+                captured_at = getattr(frame, "captured_at", None)
+                if captured_at is None:
+                    captured_at = started
                 state, game_state = self._adapt(frame)
                 self.stages.time("9 perceive TOTAL", started)
                 if state is None:

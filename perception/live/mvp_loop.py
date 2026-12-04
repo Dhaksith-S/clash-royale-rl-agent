@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import math
 import sys
 import time
 from dataclasses import replace
@@ -58,8 +59,12 @@ from live.decision import DEFAULT_TILE, Decision  # noqa: E402
 from live.elixir_ledger import ElixirLedger  # noqa: E402
 from live.hand_tracker import HandTracker  # noqa: E402
 from live.match_state import MatchState  # noqa: E402
+from live.opponent_cycle import OpponentCycle  # noqa: E402
+from live.opponent_state import OpponentStateEstimator  # noqa: E402
 from live.pipeline import PerceptionWorker, Stages  # noqa: E402
 from live.placement_confirm import PlacementConfirmer  # noqa: E402
+from contracts import Phase  # noqa: E402
+from timebase import TICKS_PER_SECOND  # noqa: E402
 
 def _training_deck_ids() -> list[int]:
     """The trainee deck, `python_ai.deck.DEFAULT_DECK` (CLASH_DECK when set).
@@ -138,6 +143,24 @@ FRESHNESS_WAIT_CAP_S = 0.15
 # Slack on the predicted arrival, so a board landing slightly late is still
 # caught.
 FRESHNESS_WAIT_SLACK_S = 0.03
+
+# Standard ladder phase boundaries, in seconds from match start. An ASSUMPTION,
+# not a reading: the real boundaries move with balance updates, and the screen's
+# clock reader does not transfer to the 549x976 crop (perception/README.md).
+# Used only for the opponent-elixir regeneration rate, where being early or late
+# shifts the estimate by <1 elixir; it never reaches the engine, which carries
+# its own schedule.
+DOUBLE_ELIXIR_AT_S = 120.0
+OVERTIME_AT_S = 180.0
+
+
+def phase_for_elapsed(elapsed_s: float) -> Phase:
+    """Ladder phase for a free-running match clock. See above."""
+    if elapsed_s >= OVERTIME_AT_S:
+        return Phase.OVERTIME
+    if elapsed_s >= DOUBLE_ELIXIR_AT_S:
+        return Phase.DOUBLE
+    return Phase.SINGLE
 
 
 def wait_for_fresher(worker, snap):
@@ -300,6 +323,12 @@ class NeuralPolicy:
         self.torch = torch
         self.encoder = perception_encoder
         self.checkpoint_mode = checkpoint_mode
+        # Confirmed opponent plays (live/opponent_cycle.py). Set by the loop
+        # once the match's estimator exists; None on a caller that has none,
+        # which leaves the cycle block zero exactly as before.
+        self.opponent_cycle = None
+        #: Last observation handed to the checkpoint, for the debug writer.
+        self.last_observation = None
         if checkpoint_mode:
             # Leave CPU cores available for ONNX and the capture worker.
             torch.set_num_threads(min(2, torch.get_num_threads()))
@@ -429,15 +458,20 @@ class NeuralPolicy:
         if self._hx is None:
             self.reset_hidden()
 
-        if self.checkpoint_mode:
-            # Opponent placement detection is unimplemented. The encoder
-            # zero-fills unseen opponent cards and their play-history blocks.
-            # Missing opponent elixir spend is also zero. Visible enemy units
-            # and tower HP still come from perception.
-            gs = replace(gs, opp_elixir_spent=None)
-        obs = torch.as_tensor(self.encoder.encode(gs)).unsqueeze(0)
+        # Opponent spend is whatever the caller measured; `None` when nothing
+        # was measured, which the encoder writes as zero. The live loop leaves
+        # it None by default and fills it from the vision estimate only under
+        # --opp-elixir, because the estimate is a lower bound on their spend
+        # (spells are invisible, overlays hide bodies).
+        plays = (self.opponent_cycle.plays
+                 if self.opponent_cycle is not None else None)
+        if getattr(gs, "match_id", None) is not None:
+            plays = gs.opponent_plays
+        obs = torch.as_tensor(
+            self.encoder.encode(gs, opponent_plays=plays)).unsqueeze(0)
         if self.checkpoint_mode and obs.shape != (1, 13977):
             raise ValueError(f"expected a 13977-float observation, got {tuple(obs.shape)}")
+        self.last_observation = obs[0].numpy()
         with torch.no_grad():
             feats, embeds, smap, hires = self.net.extract_features_hires(obs)
             card_mask = self.net.affordability_mask(obs)
@@ -632,10 +666,31 @@ def main() -> int:
     ap.add_argument("--hand-pool", type=Path,
                     default=Path(__file__).resolve().parent.parent
                     / "config" / "templates" / "deck_pool_hog26")
+    ap.add_argument("--opp-elixir", action="store_true",
+                    help="write the vision-derived opponent elixir SPEND into "
+                         "the observation. Off by default: it is an estimate "
+                         "and a lower bound (spells leave no body), while the "
+                         "policy was trained on the engine's true value.")
+    ap.add_argument("--opp-elixir-min-confidence", type=float, default=0.5,
+                    help="minimum opponent-elixir confidence before "
+                         "--opp-elixir writes it")
+    ap.add_argument("--debug-dir", type=Path, default=None,
+                    help="write annotated frames and debug.jsonl here "
+                         "(live/debug_view.py). One frame per second.")
+    ap.add_argument("--analysis-fps", type=float, default=DECISION_HZ,
+                    help="recorded-board analysis rate; policy stays at 1 Hz")
+    ap.add_argument("--until-eof", action="store_true",
+                    help="process the full recording regardless of analysis wall time")
     args = ap.parse_args()
+    for name in ("seconds", "analysis_fps", "frames_fps"):
+        value = getattr(args, name)
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            ap.error(f"--{name.replace('_', '-')} must be finite and positive")
 
     if args.frames and args.act:
         raise SystemExit("--act makes no sense while replaying a recording")
+    if args.until_eof and not args.frames:
+        ap.error("--until-eof requires --frames")
     if args.act and not args.battle_mode:
         ap.error("--act requires --battle-mode training-camp or friendly-battle")
     if args.ensure_match and (not args.act or args.actuator != "bluestacks"
@@ -715,19 +770,21 @@ def main() -> int:
         from match_nav import ensure_in_match  # noqa: PLC0415
         ensure_in_match(detector)
 
-    if args.actuator == "windows":
+    actuator = None
+    if args.act and args.actuator == "windows":
         from actuator_windows import WindowsActuator
         actuator = WindowsActuator(args.window, source, dry_run=not args.act,
                                    calibration=args.calibration)
         print("Global stop key: Esc")
-    else:
+    elif args.act:
         actuator = AdbActuator(dry_run=not args.act)
-    if args.act or args.actuator == "windows":
+    if actuator is not None:
         print(f"actuator backend: {actuator.backend}")
     if checkpoint_policy is not None:
         policy = checkpoint_policy
-        print(f"policy: checkpoint {args.ckpt} (13977 floats; "
-              "unknown opponent placements and spend default to zero)")
+        print(f"policy: checkpoint {args.ckpt} (13977 floats; opponent "
+              f"placement history observed, spend "
+              f"{'from vision estimate' if args.opp_elixir else 'left unset'})")
     elif args.policy == "neural":
         # Copied first: a live training run rewrites this file, and reading it
         # mid-write loads a truncated checkpoint.
@@ -773,14 +830,21 @@ def main() -> int:
     # means the game refused it.
     confirmer = PlacementConfirmer()
 
+    debug = None
+    if args.debug_dir is not None:
+        from live.debug_view import DebugWriter  # noqa: PLC0415
+        debug = DebugWriter(args.debug_dir)
+        print(f"debug: annotated frames + JSONL -> {args.debug_dir}")
+
     if isinstance(source, WindowSource):
         surface_size, game_rect = source.capture_geometry()
         print(f"WGC surface {surface_size[0]}x{surface_size[1]}, "
               f"game rect (x,y,w,h)={game_rect}")
+    duration = "through end of recording" if args.until_eof else f"for {args.seconds:.0f}s"
     print(f"capture {source.size[0]}x{source.size[1]}   "
-          f"decision rate {DECISION_HZ} Hz   for {args.seconds:.0f}s\n")
+          f"decision rate {DECISION_HZ} Hz   {duration}\n")
     print("  t     screen     units  elix  spent  hand                    "
-          "decision                 ms")
+          "decision                 ms   opp")
 
     # Timed by stage, so a slow run says which stage grew: execution provider,
     # capture or adapter.
@@ -796,6 +860,34 @@ def main() -> int:
     match.on_change(lambda in_match: tracker.reset() if in_match else None)
     # The ledger's spend feeds the observation; per match, like the hand.
     match.on_change(lambda in_match: ledger.new_match() if in_match else None)
+
+    # Opponent deployments, deck, cycle and elixir, from visible bodies only.
+    # One instance per match: the trackers hold history and are reset on the
+    # match transition above.
+    opponent = OpponentStateEstimator()
+    match.on_change(lambda in_match: opponent.reset() if in_match else None)
+    # Confirmed opponent deployments -> the observation's card-cycle block.
+    # The engine's route is note_played_card(1, id), but this loop observes
+    # through the encoder, so the same plays are handed to encode(). One
+    # instance per match, reset with the estimator above.
+    opponent_cycle = OpponentCycle()
+    match.on_change(
+        lambda in_match: opponent_cycle.reset() if in_match else None)
+
+    # Free-running match clock, anchored on the first in-match board. The
+    # screen clock reader does not transfer to this crop (README) and the
+    # anchor's ~1 s error is small against every consumer here: the opponent
+    # elixir model and the observation's time scalar.
+    match_t0 = {"ms": None}
+    match.on_change(lambda in_match: match_t0.update(ms=None))
+
+    def match_clock(wall_time_ms: float) -> tuple[float, int]:
+        """(elapsed_s, tick) for this frame, anchored at the match's first
+        board. Called only while in match."""
+        if match_t0["ms"] is None:
+            match_t0["ms"] = wall_time_ms
+        elapsed = max(0.0, (wall_time_ms - match_t0["ms"]) / 1000.0)
+        return elapsed, int(round(elapsed * TICKS_PER_SECOND))
 
     # Princess Tower HP from the printed numeral (live/tower_hp.py), when its
     # templates exist; the bar reading stands otherwise and per tower.
@@ -815,15 +907,22 @@ def main() -> int:
         """capture-frame -> (State, GameState). Runs on the thread that owns
         perception: the worker when pipelined, the loop when --serial.
         """
-        t = time.perf_counter()
-        native = Image.fromarray(frame.image[:, :, ::-1])       # BGR -> RGB
+        perceive_started = time.perf_counter()
+        t = perceive_started
+        rgb = np.ascontiguousarray(frame.image[:, :, ::-1])
+        native = Image.fromarray(rgb)
         small = native.resize((SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT), Image.LANCZOS)
         t = stages.time("1 decode+resize", t)
         state = detector.run(small)
-        t = stages.time("2 detector.run", t)
+        detect_end = stages.time("2 detector.run", t)
+        detect_ms = (detect_end - t) * 1000.0
+        t = detect_end
         if state is None:
+            match.update("invalid")
+            if debug is not None:
+                debug.write_invalid(frame, detect_ms)
             return None, None
-        in_match = match.update(state.screen.name)
+        in_match = match.update(state.screen.name) and state.screen.name == "in_game"
         plays_before = len(ledger.plays)
         if in_match:
             # The reading's own capture time, not now(): the ledger models
@@ -831,10 +930,36 @@ def main() -> int:
             # of an elixir.
             ledger.update(state.numbers.elixir.number,
                           now=frame.wall_time_ms / 1000.0)
+        elapsed, tick = (match_clock(frame.wall_time_ms) if in_match
+                         else (0.0, 0))
+        phase = phase_for_elapsed(elapsed) if in_match else Phase.SINGLE
         gs, _report = build_game_state(
-            state, np.array(native), np.array(small),
+            state, rgb, np.asarray(small),
             frame_index=frame.index, wall_time_ms=frame.wall_time_ms,
-            my_elixir_spent=ledger.spent, tower_hp=tower_hp)
+            seconds_elapsed=elapsed, phase=phase,
+            my_elixir_spent=ledger.spent if in_match else 0.0,
+            tower_hp=tower_hp if in_match else None)
+
+        # Opponent reconstruction: bodies on this board -> deployments ->
+        # deck, cycle and elixir. Only in a match: the lobby has no opponent,
+        # and its UI would be tracked as one.
+        estimate = None
+        if in_match:
+            estimate = opponent.update(
+                gs.units, tick=tick, frame_index=frame.index,
+                wall_time_ms=frame.wall_time_ms, phase=phase)
+            # Republished in full every board; the recorder keeps each play
+            # once and in chronological order.
+            opponent_cycle.record_new(estimate.new_deployments)
+            gs = replace(gs, opp_deployments=estimate.deployments,
+                         opp_elixir_estimate=estimate.elixir,
+                         match_id=match.matches_seen,
+                         opponent_plays=opponent_cycle.plays)
+            if (args.opp_elixir
+                    and estimate.elixir_confidence
+                    >= args.opp_elixir_min_confidence):
+                # Opt-in only: a lower bound on their spend, not a measurement.
+                gs = replace(gs, opp_elixir_spent=estimate.elixir_spent)
 
         # The hand is replaced by the tracker's, not merged. The screen reading
         # still feeds the tracker as seed, tie-breaker between equal-cost cards
@@ -853,13 +978,19 @@ def main() -> int:
         # and the same elixir gets spent several times over. Subtracting what
         # is promised but not yet seen leave the bar is the better estimate,
         # and `my_elixir` is what affordability_mask gates on.
-        owed = ledger.unconfirmed_cost
+        owed = ledger.unconfirmed_cost if in_match else 0.0
         if owed:
             gs = replace(gs, my_elixir=max(0.0, gs.my_elixir - owed))
-        stages.time("3 build_game_state", t)
+        ready = stages.time("3 build_game_state", t)
+
+        if debug is not None:
+            debug.write_board(rgb, state, gs, estimate, detect_ms=detect_ms,
+                              state_ms=(ready - t) * 1000.0,
+                              perceive_ms=(ready - perceive_started) * 1000.0)
+            stages.time("4 debug output", ready)
         return state, gs
 
-    replay = iter(source.sample_every(DECISION_HZ)) if args.frames else None
+    replay = iter(source.sample_every(args.analysis_fps)) if args.frames else None
     pipelined = replay is None and not args.serial
     worker = None
     if pipelined:
@@ -878,12 +1009,15 @@ def main() -> int:
     t0 = time.perf_counter()
     next_due = t0
     last_observed = None
+    last_policy_board = last_policy_match = None
+    next_replay_decision = float("-inf")
     n = slow = stale = 0
+    last_gs = None
     ages = []
     waits: list[float] = []
     stop = getattr(actuator, "stopped", None)
     try:
-        while time.perf_counter() - t0 < args.seconds:
+        while args.until_eof or time.perf_counter() - t0 < args.seconds:
             if stop is not None and stop.is_set():
                 print("Global stop key pressed")
                 break
@@ -896,6 +1030,7 @@ def main() -> int:
             step = time.perf_counter()
             policy_now = now
             age_ms = 0.0
+            board_detect_ms = 0.0
             board_index = n
             if pipelined:
                 snap = worker.latest()
@@ -914,19 +1049,22 @@ def main() -> int:
                 step = time.perf_counter()
                 state, gs = snap.state, snap.game_state
                 age_ms = snap.age_ms(step)
+                board_detect_ms = snap.detect_ms
                 board_index = snap.index
             else:
                 frame = (next(replay, None) if replay is not None
                          else source.read_new(timeout_s=1.0))
                 if frame is None:
                     print("  (no frame)")
-                    if replay is not None:
+                    if replay is not None or getattr(source, "closed", False):
                         break
                     continue
                 state, gs = perceive(frame)
                 if state is None:
                     continue
                 board_index = frame.index
+                if frame.captured_at is not None:
+                    age_ms = (time.perf_counter() - frame.captured_at) * 1000.0
                 if replay is not None:
                     # A recording's frames are exactly one sample interval of
                     # GAME time apart, however long perceive() took on each.
@@ -935,6 +1073,9 @@ def main() -> int:
                     # own clock here: wall time would read every inline
                     # detection (0.6-2.4 s) as a stall.
                     policy_now = frame.wall_time_ms / 1000.0
+                    if policy_now + 1e-9 < next_replay_decision:
+                        continue
+                    next_replay_decision = policy_now + 1.0 / DECISION_HZ
 
             # Phase-locked: the next tick is measured from the decision that
             # happened, so a wait shifts the cadence instead of being repaid by
@@ -951,22 +1092,26 @@ def main() -> int:
                 confirmer.observe(gs, time.perf_counter())
                 last_observed = board_index
 
-            # The debounced gate, not `state.screen.name`: this value starts
-            # the policy's recurrent state and releases taps.
-            in_game = match.in_match
-            if args.act and match.matches_seen and not in_game:
+            in_game = gs.match_id is not None
+            if args.act and match.matches_seen and not match.in_match:
                 print("Match ended; stopping input")
                 break
-            if hasattr(policy, "on_screen_change"):
-                policy.on_screen_change(in_game)
-            # The policy steps every tick regardless of the gate: it was
-            # trained stepping once per second, and skipping steps would change
-            # the LSTM's cadence. Only the tap is gated.
-            decision = (policy.decide(gs, state.ready, policy_now) if in_game
-                        else Decision(None, DEFAULT_TILE, "not in game"))
+            fresh = board_index != last_policy_board and age_ms <= MAX_STALENESS_MS
+            policy_ms = None
+            if in_game and fresh:
+                if gs.match_id != last_policy_match and hasattr(policy, "on_screen_change"):
+                    policy.on_screen_change(False)
+                    policy.on_screen_change(True)
+                last_policy_board, last_policy_match = board_index, gs.match_id
+                policy_started = time.perf_counter()
+                decision = policy.decide(gs, state.ready, policy_now)
+                policy_ms = (time.perf_counter() - policy_started) * 1000.0
+            else:
+                decision = Decision(None, DEFAULT_TILE,
+                                    "not in game" if not in_game else "stale or repeated board")
             if checkpoint_policy is not None:
                 print(f"  checkpoint action: {decision.why}", flush=True)
-            if decision.slot is not None and (not args.act or state.screen.name == "in_game"):
+            if actuator is not None and decision.slot is not None:
                 verdict = gate.check(board_index, age_ms)
                 if verdict:
                     _card_tap, tile_tap = actuator.play(decision.slot,
@@ -1027,19 +1172,32 @@ def main() -> int:
             slow += ms > 1000.0
             stale += age_ms > MAX_STALENESS_MS
             ages.append(age_ms)
+            last_gs = gs
+            if debug is not None and in_game:
+                debug.write_decision(decision, board_index, age_ms, ms,
+                                     act=args.act, policy_ms=policy_ms)
+                last_obs = getattr(policy, "last_observation", None)
+                if policy_ms is not None and last_obs is not None:
+                    # The exact vector the checkpoint consumed, so a manual
+                    # battle can be replayed offline.
+                    debug.write_observation(last_obs, board_index,
+                                            detect_ms=board_detect_ms,
+                                            decision_ms=ms)
             # [1:5], not [:4]: cards[0] is the "Next" preview. See
             # adapter._hand_ids.
             hand = ",".join(c.name[:6] for c in state.cards[1:5])
             print(f"  {now - t0:5.1f} {state.screen.name[:10]:<10} "
                   f"{len(gs.units):>5}  {gs.my_elixir:>4.0f}  {ledger.spent:>5.0f}  "
-                  f"{age_ms:>4.0f}  {hand:<30} {decision.why:<22} {ms:>5.0f}")
+                  f"{age_ms:>4.0f}  {hand:<30} {decision.why:<22} {ms:>5.0f}  "
+                  f"{len(gs.opp_deployments):>3}")
             n += 1
     except KeyboardInterrupt:
         print("\ninterrupted")
     finally:
         if worker is not None:
             worker.stop()
-        actuator.close()
+        if actuator is not None:
+            actuator.close()
         source.close()
 
     elapsed = time.perf_counter() - t0
@@ -1076,9 +1234,9 @@ def main() -> int:
             print(f"mirror, last build fabricated: "
                   f"{', '.join(policy.last_gaps.fabricated()) or 'nothing'}")
     print(f"\n{gate.summary()}")
-    print(f"taps issued: {len(actuator.taps)}"
+    print(f"taps issued: {len(actuator.taps) if actuator is not None else 0}"
           f"{'' if args.act else ' (dry run - none sent)'}")
-    if actuator.dropped or actuator.errors:
+    if actuator is not None and (actuator.dropped or actuator.errors):
         # Dropped means a placement was still being tapped when the next was
         # chosen: rare at 1 Hz, and a sign the actuator is the bottleneck if
         # not.
@@ -1089,6 +1247,24 @@ def main() -> int:
           f"{ledger.spent:.0f} over {ledger.cards} cards, "
           f"residual {ledger.residual:+.0f}, "
           f"{ledger.rejected} issued plays never confirmed")
+
+    # Opponent side: what was actually reconstructed, so a run states it rather
+    # than leaving the zero-filled observation to imply nothing happened.
+    if last_gs is not None and last_gs.opp_deployments:
+        by_card: dict[str, int] = {}
+        for event in last_gs.opp_deployments:
+            by_card[event.card_real_name] = by_card.get(event.card_real_name, 0) + 1
+        listed = ", ".join(f"{name} x{n}" for name, n in sorted(by_card.items()))
+        print(f"opponent: {len(last_gs.opp_deployments)} deployments detected "
+              f"({listed})")
+        if last_gs.opp_elixir_estimate is not None:
+            print(f"opponent elixir estimate: {last_gs.opp_elixir_estimate:.1f} "
+                  f"(ladder-phase assumption; ESTIMATE, not a reading)")
+    elif match.matches_seen:
+        print("opponent: no deployment evidence this match")
+    if debug is not None:
+        print(debug.summary())
+        debug.close()
 
     # `ledger.rejected` conflates a refused placement with a reconciliation
     # failure; the cross-tab separates them, and its listed rows are ground

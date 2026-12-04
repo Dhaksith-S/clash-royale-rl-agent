@@ -219,11 +219,16 @@ class WindowSource(FrameSource):
         same surface twice; use `read_new` when duplicates would be misread as
         evidence.
         """
-        stamp, image = self._grab()
         with self._lock:
+            if self._latest is None:
+                raise RuntimeError("no frame captured yet")
+            stamp, buffer = self._latest
             self._last_seq = self._seq
+        x, y, w, h = self._game_rect(buffer)
+        image = np.ascontiguousarray(buffer[y:y + h, x:x + w])
         frame = Frame(index=self._index,
-                      wall_time_ms=(stamp - self._t0) * 1000.0, image=image)
+                      wall_time_ms=(stamp - self._t0) * 1000.0, image=image,
+                      captured_at=stamp)
         self._index += 1
         return frame
 
@@ -233,13 +238,17 @@ class WindowSource(FrameSource):
         any measured rate.
         """
         deadline = time.perf_counter() + timeout_s
-        while time.perf_counter() < deadline:
+        while not self._closed and time.perf_counter() < deadline:
             with self._lock:
                 fresh = self._seq != self._last_seq and self._latest is not None
             if fresh:
                 return self.read()
             time.sleep(0.002)
         return None
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     def close(self) -> None:
         if getattr(self, "_control", None) is not None and not self._closed:

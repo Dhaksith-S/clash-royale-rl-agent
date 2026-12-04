@@ -1,7 +1,37 @@
-## Hackathon submission
+# Clash Royale RL Agent · PS-AI-02
 
-[PS-AI-02 submission](submission/README_SUBMISSION.md) includes the training
-method, fixed-seed evaluation results, checkpoints, and dashboard screenshots.
+We trained an autonomous policy from random weights to play 2.6 Hog Cycle in a deterministic local simulator. MicroRoyaleNet combines a **CNN and 256-unit LSTM** with recurrent PPO. It has **1,899,992 trainable parameters** and consumes a **13,977-float observation**. All gameplay decisions run locally.
+
+[Evaluation guide](EVALUATION_GUIDE.md) · [Submission and artifacts](submission/README_SUBMISSION.md) · [Epoch 250 checkpoint](submission/checkpoints/epoch_250.pt)
+
+The original run completed **250 epochs, 1,250 PPO updates and 7,994 episodes** in about **four hours**. Epoch 250 won **50/50** fixed-protocol simulator matches, **49/50** in the separately executed greedy mirror suite, and **22/32** against the stronger heuristic. Its stage 3 diverse-deck screen yielded **4/48** wins. Multi-opponent fine-tuning remained active when this snapshot was prepared. The validation results report scores and sample sizes by checkpoint and deck. [Evaluation results](submission/README_SUBMISSION.md) · [Training and validation evidence](submission/evidence/dashboard_data.json)
+
+The Windows vision pipeline records gameplay read-only and reconstructs troop deployments, opponent card history and estimated elixir. A temporal fixture demonstrates that opponent deployment evidence changes the network's card choice. Full real-battle validation and spell detection remain open. [Perception evidence and tests](submission/evidence/TEST_REPORT.md)
+
+```mermaid
+flowchart LR
+  Engine["Deterministic C++ simulator"] --> Obs["13,977-feature observation"]
+  Obs --> Net["CNN + LSTM policy"]
+  Net --> Action["Masked card and tile decisions"]
+  Action --> Engine
+  Engine --> Replay["Replay and judge dashboard"]
+  Capture["Read-only Windows recording"] --> Vision["Detector and deployment tracker"]
+  Vision --> Obs
+```
+
+## Run the demo
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 7 -Model original
+powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 5
+```
+
+The first command generates a local match and opens replay playback. The second opens the dashboard with the original curve, fine-tuning validation and placement heatmap. The setup and testing commands are in the [evaluation guide](EVALUATION_GUIDE.md). The project builds on ClashRoyaleAi and Clash Royale Build-A-Bot and preserves both MIT notices. [Attribution](submission/README_SUBMISSION.md#contributions-and-attribution)
+
+---
+
+## Upstream engine and tools
+
 
 <div align="center">
 
@@ -127,8 +157,8 @@ environments, configures CMake, builds the extension and the test suite, and
 runs both test suites:
 
 ```powershell
-git clone https://github.com/itzik123/ClashRoyaleAi.git
-cd ClashRoyaleAi
+git clone https://github.com/Dhaksith-S/clash-royale-rl-agent.git
+cd clash-royale-rl-agent
 powershell -ExecutionPolicy Bypass -File tools\setup_dev_env.ps1
 ```
 
@@ -246,12 +276,7 @@ under. The complete record, including the reversals, is in
 
 ## Project status
 
-This is an active research project. **The engine and tooling are the mature
-part. The agent isn't strong yet** and doesn't beat competent human players.
-The PPO agent is being retrained from scratch on a new deck, after a full
-audit of the reward function and curriculum. Perception reads the elixir bar
-and your own hand from live gameplay. Detecting the opponent's placements is
-blocked until more recordings are available.
+See the submission above for the hackathon policy and the latest evaluation results.
 
 Every release from v0.1.0 onward, with what changed and whether it affects
 checkpoints, is listed in [`docs/CHANGELOG.md`](docs/CHANGELOG.md).

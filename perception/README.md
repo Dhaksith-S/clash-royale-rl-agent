@@ -22,7 +22,7 @@ the C++ core are read-only from here.
 | 1 — elixir reader | **PASSES** | 587 samples over a full match, mean confidence **0.990**, 13 low-confidence. Regen interval measures **2.80 s**, matching the real game exactly. |
 | 1 — clock reader | **PASSES with confidence gating** | **97.1%** of readings correct at confidence ≥ 0.7 (207 of 295 samples). Free-running drift over the match is **~0.6 ms** (CFR measured at 30.0001 fps). |
 | 2 — our hand and cycle | **PASSES, and WIRED LIVE on `DEFAULT_DECK`** (2026-09-03) | `live/deck_hand.py`. On the 2.6 Hog Cycle recording: **100.0%** of 120 blind-labelled slot crops (**100%** held out), against **96.7%** for the vendored CRBAB hash, and cycle-impossible transitions **62.8% → 0.0%**. On the giant recording: 99.2% vs 92.5%, transitions 60.0% → 5.3%. Costs ~2.5x the incumbent and ~4% of the per-frame budget. `mvp_loop` loads `deck_pool_hog26` with no fallback. See *Findings* 5. |
-| 3 — opponent placement detection | **blocked on data** | `detect/placements.py` raises. Needs the next batch. |
+| 3 — opponent placement detection | **PASSES on visible bodies** (2026-12-04) | `track/unit_tracks.py` + `detect/placements.py` + `live/opponent_state.py`, built on the vendored detector rather than a new model. Real-pixel chain test (`tests/test_opponent_perception_chain.py`): a body revealed mid-recording yields **exactly one** event, and a body present from the first board yields **zero**. Spells and bodies first seen before perception started are invisible by construction. See *Opponent deployments*. |
 | 4 — opponent deck, cycle, elixir | **done and tested** | deck discovery, exact elixir derivation, negative-balance alarm. |
 | 5 — bridge + divergence | **done and tested** | zero-error control: divergence identically **0**. |
 | 6 — `State` → `GameState` adapter | **built, running live** (2026-07-31) | `live/adapter.py`. Closes the loop against the live emulator at **917 ms/iteration** inside a 1000 ms budget. Still missing: the match clock and cumulative elixir spend. |
@@ -135,6 +135,16 @@ perception/.venv-crbab/Scripts/python.exe -m pytest perception/tests -q
 
 **215 passed, 1 skipped** as of 2026-08-05.
 
+**482 passed, 1 skipped** as of 2026-12-04, in the plain `.venv` (the
+ClashRoyaleBuildABot-dependent tests included), with training running on the
+same machine. The new coverage is `test_opponent_deployments.py` (24 tests:
+association, duplicate prevention, multi-body grouping, badge side, confidence
+gating, elixir/deck derivation), `test_opponent_perception_chain.py` (the
+real-pixel chain and its static-board control) and
+`test_opponent_cycle_observation.py` (8 tests: the cycle fill, exactly-once
+recording, chronological order, friendly/unknown rejection, and the
+encoder-versus-engine equality).
+
 ### Execution providers — `.venv-dml`
 
 A third environment, identical to `.venv-crbab` except that `onnxruntime` is
@@ -166,6 +176,64 @@ conditions: the GPU path is largely immune to the CPU contention that inflates
 everything else on this box. That is why it is the right lever here — not
 because 7× is a large number, but because the live problem is contention and
 this is the only stage that can be removed from the contended resource.
+
+---
+
+## Opponent deployments, 2026-12-04
+
+A deployment is not a body on the board, it is a body that **appeared**. The
+vendored unit detector already reports every visible body per frame; what was
+missing was the temporal step, and that is now `track/unit_tracks.py`:
+
+1. **Associate** every detection with an existing track of the same team by
+   cheapest distance first (greedy over a sorted pair list, so detector order
+   cannot change the result). A class flip on an already-tracked body is a
+   label correction, never a second deployment -- the detector misnames ~15% of
+   bodies, and re-charging one would debit elixir that was never spent.
+2. **Confirm** a new track on its second observation. One-frame phantoms (the
+   UI-avatar Knights) cannot confirm; a real spawn is stationary through its
+   spawn animation, so this costs one sample interval.
+3. **Prime** the tracker on the first board. Anything already visible there
+   was not observed appearing, so it is followed but never reported. This is
+the difference between "is on the board" and "was just played", and without it
+every match would open by inventing one deployment per visible enemy body.
+4. **Group** bodies of one card placed together (Skeletons x3) into one event
+   with `bodies` recorded.
+5. **Cross-check the side** against the level badge. A body whose badge says
+   ally is not reported as an opponent play even when the detector's side model
+   says enemy -- our own troop crossing the bridge is the case a half-of-board
+   rule gets wrong.
+6. **Stamp the event with the first sighting**, not the confirmation board.
+   Timing resolution is the capture interval (1 s at the decision rate).
+
+Output is `GameState.opp_deployments` (this match's history), consumed by
+`live/opponent_state.py` to drive the existing deck/cycle tracker and the
+derived opponent elixir model (`track/opp_elixir.py`). The elixir estimate is
+labelled an estimate throughout, and feeding its *spend* into the observation
+is opt-in (`--opp-elixir`): it is a lower bound, because spells leave no body
+and overlays hide bodies. The opponent-cycle observation block is filled
+through `live/opponent_cycle.py`: confirmed team-1 `PlacementEvent`s are
+recorded once each, in chronological order, and handed to
+`perception_encoder.encode(..., opponent_plays=...)`, which reproduces
+`ClashEnv.note_played_card(1, id)` exactly (seen = 1, recency
+`exp(-(now - last) / 200 ticks)`, last play per card).
+`OpponentCycle.apply_to_env(env)` is the same history through the engine, for
+the simulator comparison; a test pins the two encodings equal.
+
+Known misses, not inventions: spells; a troop that appears inside another
+body's association radius; a body whose first frames fall under a UI overlay.
+A one-body class change after two consistent disagreements is adopted for
+display, but the track never emits twice.
+
+The E2E fixture is synthetic in timing only (a still cannot contain an
+appearance) and is generated from a real capture by
+`tools/make_temporal_fixture.py`.
+
+```powershell
+$live = '.\perception\.venv\Scripts\python.exe'
+& $live perception\tools\make_temporal_fixture.py --frame perception\tests\assets\tower_numerals_2030_549x976.jpg --out integration\frames_appear --reveal-at 12 --frames 36
+& $live -u perception\live\mvp_loop.py --frames integration\frames_appear --frames-fps 6 --seconds 9 --policy checkpoint --ckpt integration\checkpoints\epoch_207.pt --debug-dir integration\debug
+```
 
 ---
 
@@ -588,11 +656,13 @@ capture/            source.py (abstract) | video.py | frames.py
 calib/homography.py screen<->tile, solved from 4 anchors, scored on held-out
 readers/            elixir.py (pixels, no OCR) | clock.py (templates, no
                     Tesseract) | hand.py | towers.py (VALIDATION ONLY)
-detect/placements.py opponent detection — blocked on recorded data
-track/              cycle.py | opp_deck.py | opp_elixir.py
+detect/placements.py bodies -> deployment events (uses track/unit_tracks.py)
+track/              cycle.py | opp_deck.py | opp_elixir.py | unit_tracks.py
 clock/match_clock.py free-running clock + resync; phase carried, not inferred
 bridge/sim_driver.py drives ClashEnv as an estimator
 live/mirror.py      GameState -> a mirror ClashEnv + MirrorGaps, per decision
+live/opponent_state.py  deployments -> deck, cycle, estimated elixir
+live/debug_view.py  annotated frame + debug.jsonl for the live loop
 live/teacher_policy.py  --policy teacher: UtilityTeacher on that mirror
 live/tower_hp.py    Princess HP from the printed numeral, max learned in-match
 tools/teacher_dry_run.py  --policy teacher over a replay JSON, no emulator

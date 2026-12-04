@@ -129,30 +129,24 @@ while the arena is visible. To share a failed or incomplete run, paste the
 the board-age summary, and any traceback.
 
 ```powershell
-.\perception\.venv\Scripts\python.exe -u perception\live\mvp_loop.py --window "Clash Royale - DhAKsItH21" --seconds 10
+.\perception\.venv\Scripts\python.exe -u perception\live\mvp_loop.py --window "<exact game window title>" --seconds 10
 ```
 
 ### Run the trained policy in dry-run mode
 
 ```powershell
-.\perception\.venv\Scripts\python.exe -u perception\live\mvp_loop.py --window "Clash Royale - DhAKsItH21" --seconds 20 --actuator windows --policy checkpoint --ckpt runs\hackathon-cuda\checkpoints\epoch_005.pt
+.\perception\.venv\Scripts\python.exe -u perception\live\mvp_loop.py --window "<exact game window title>" --seconds 20 --actuator windows --policy checkpoint --ckpt runs\hackathon-cuda\checkpoints\epoch_005.pt
 ```
 
-### Enable input in Training Camp
+### Record a practice battle manually
 
-Open the allowed match manually and leave the game window in the foreground.
-For a Friendly Battle use `--battle-mode friendly-battle`. Press **Esc** to stop
-the Windows loop. Battle mode is operator-confirmed.
-
-```powershell
-.\perception\.venv\Scripts\python.exe -u perception\live\mvp_loop.py --window "Clash Royale - DhAKsItH21" --seconds 20 --actuator windows --policy checkpoint --ckpt runs\hackathon-cuda\checkpoints\epoch_005.pt --act --battle-mode training-camp
-```
+Use the read-only recorder in [the evaluation guide](EVALUATION_GUIDE.md).
 
 ### Print calibration and click coordinates
 
 ```powershell
-.\perception\.venv\Scripts\python.exe perception\tools\calibrate.py --window "Clash Royale - DhAKsItH21" --out runs\hackathon-live\profile_gpg_crop.json
-.\perception\.venv\Scripts\python.exe perception\actuator_windows.py --window "Clash Royale - DhAKsItH21" --slot 0 --tile 8 10
+.\perception\.venv\Scripts\python.exe perception\tools\calibrate.py --window "<exact game window title>" --out runs\hackathon-live\profile_gpg_crop.json
+.\perception\.venv\Scripts\python.exe perception\actuator_windows.py --window "<exact game window title>" --slot 0 --tile 8 10
 ```
 
 The transferred profile adapts the reference homography and UI rectangles to

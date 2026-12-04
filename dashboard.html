@@ -7,12 +7,13 @@
 <style>
   :root {
     color-scheme: light;
-    --paper: #f5f2e9;
-    --panel: #fffcf2;
-    --ink: #202c28;
-    --muted: #4c6057;
-    --line: #c4ccc0;
+    --paper: #e8efe9;
+    --panel: #fafcf8;
+    --ink: #162d28;
+    --muted: #476258;
+    --line: #c1d0c6;
     --accent: #00695d;
+    --validation: #a65034;
     font-family: "Segoe UI", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
@@ -23,6 +24,7 @@
   h1 { font: 700 clamp(2rem, 5vw, 3.6rem)/1 "Georgia", serif; letter-spacing: -.045em; }
   h2 { font-size: 1.25rem; }
   p { margin: 0; }
+  h1 + p, h2 + p { color: var(--muted); margin-top: 8px; line-height: 1.45; }
   .file { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: .9rem; }
   input::file-selector-button {
     background: var(--accent); color: white; border: none; border-radius: 4px;
@@ -32,8 +34,18 @@
   #status { color: var(--muted); margin: 14px 0 22px; min-height: 1.5em; }
   .row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(290px, 1fr); gap: 24px; }
   section { border-top: 2px solid var(--ink); padding: 16px; background: var(--panel); }
+  .overview { margin: 24px 0; padding: 14px 16px; background: #dbe8de; }
+  .evidence { display: grid; gap: 24px; margin-top: 24px; }
+  .charts { display: grid; align-content: start; gap: 24px; }
+  .table-scroll { overflow-x: auto; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: .83rem; color: var(--muted); }
+  .series-key { display: flex; flex-wrap: wrap; gap: 14px; font-size: .85rem; color: var(--muted); }
+  .dot { display: inline-block; width: .65em; height: .65em; margin-right: .4em; border-radius: 50%; background: var(--accent); }
+  .dot.holdout { background: var(--validation); }
   canvas { display: block; max-width: 100%; height: auto; }
-  #history { width: 100%; margin: 20px 0; }
+  #history, #validation { width: 100%; margin: 14px 0; }
   #arena { width: min(100%, 270px); margin: 0 auto; }
   .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 0; }
   .metrics > div { border-top: 1px solid var(--line); padding-top: 9px; }
@@ -47,19 +59,27 @@
   @media (max-width: 700px) {
     main { padding: 22px 14px; }
     .row { grid-template-columns: 1fr; gap: 20px; }
+    .overview { grid-template-columns: 1fr; }
   }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>Royale Training Dashboard</h1>
-    <label class="file">Progress log <input id="file" type="file" accept=".jsonl,.ndjson,application/x-ndjson"></label>
+    <div><h1>Royale Training Dashboard</h1>
+      <p>Recurrent PPO in a deterministic simulator</p></div>
+    <label class="file">Original training log <input id="file" type="file" accept=".jsonl,.ndjson,application/x-ndjson"></label>
   </header>
+  <dl class="metrics overview">
+    <div><dt>Demo checkpoint</dt><dd id="demo-checkpoint">—</dd></div>
+    <div><dt>Trainable parameters</dt><dd id="parameters">—</dd></div>
+    <div><dt>Completed training episodes</dt><dd id="episodes">—</dd></div>
+  </dl>
   <p id="status" role="status">Choose logs/progress.jsonl to load the evaluation results.</p>
   <div class="row">
-    <section aria-labelledby="history-title">
-      <h2 id="history-title">Win rate by epoch</h2>
+    <div class="charts"><section aria-labelledby="history-title">
+      <h2 id="history-title">Original training evaluation</h2>
+      <p>Win rate against the built-in mirror opponent at 1.0× elixir.</p>
       <canvas id="history" width="640" height="350" role="img" aria-label="Win-rate chart awaiting a log"></canvas>
       <dl class="metrics">
         <div><dt>Win rate</dt><dd id="wins">—</dd></div>
@@ -67,6 +87,13 @@
         <div><dt>Games</dt><dd id="games">—</dd></div>
       </dl>
     </section>
+    <section aria-labelledby="validation-title">
+      <h2 id="validation-title">Fine-tuning validation</h2>
+      <p>Match scores give a win one point and a draw half a point.</p>
+      <canvas id="validation" width="640" height="270" role="img" aria-label="Fine-tuning validation chart awaiting data"></canvas>
+      <div class="series-key"><span><i class="dot"></i>Built-in mirror</span><span><i class="dot holdout"></i>Held-out decks</span></div>
+      <p id="validation-status">Awaiting validation data.</p>
+    </section></div>
     <section aria-labelledby="arena-title">
       <h2 id="arena-title">Card placements</h2>
       <div class="control">
@@ -76,6 +103,32 @@
       </div>
       <canvas id="arena" width="270" height="510" role="img" aria-label="Placement heatmap awaiting a log"></canvas>
       <div class="legend"><span>0</span><span aria-hidden="true"></span><span id="peak">0 per tile</span></div>
+    </section>
+  </div>
+  <div class="evidence">
+    <section aria-labelledby="baseline-title">
+      <h2 id="baseline-title">Epoch 250 baseline evaluations</h2>
+      <div class="table-scroll"><table>
+        <thead><tr><th scope="col">Opponent protocol</th><th scope="col">Matches</th><th scope="col">Win rate</th></tr></thead>
+        <tbody id="baseline"></tbody>
+      </table></div>
+    </section>
+    <section aria-labelledby="final-title">
+      <h2 id="final-title">Independent checkpoint comparison</h2>
+      <p id="final-status">Awaiting the paired stage 4 evaluation on fresh seeds.</p>
+      <div class="table-scroll" id="final-results" hidden><table>
+        <thead><tr><th scope="col">Checkpoint</th><th scope="col">Stage 4 wins / matches</th><th scope="col">95% interval</th><th scope="col">Held-out wins / matches</th><th scope="col">Built-in mirror wins / matches</th></tr></thead>
+        <tbody id="final"></tbody>
+      </table></div>
+    </section>
+    <section aria-labelledby="latency-title">
+      <h2 id="latency-title">Recorded perception and CPU inference</h2>
+      <p id="latency">Awaiting fixture timing data.</p>
+      <p>Fixture evidence comes from a synthetic troop reveal over a recorded still. Full-battle accuracy awaits a labelled recording.</p>
+    </section>
+    <section aria-labelledby="simulation-title">
+      <h2 id="simulation-title">Autonomous simulator gameplay</h2>
+      <p>The trained checkpoint chooses every action locally. The viewer plays back a completed simulator match.</p>
     </section>
   </div>
 </main>
@@ -95,13 +148,17 @@
       if (!line.trim()) return;
       let item;
       try { item = JSON.parse(line); }
-      catch { throw new Error(`Line ${index + 1} is incomplete or invalid JSON.`); }
+      catch {
+        if (index === raw.trimEnd().split(/\r?\n/).length - 1) return;
+        throw new Error(`Line ${index + 1} is incomplete or invalid JSON.`);
+      }
       if (!item || !Number.isInteger(item.epoch) || item.epoch < 1 ||
           !Number.isFinite(item.win_rate) || item.win_rate < 0 || item.win_rate > 1 ||
           !Number.isFinite(item.mean_reward) || !Array.isArray(item.placements))
         throw new Error(`Line ${index + 1} is missing evaluation fields.`);
       if (parsed.has(item.epoch)) throw new Error(`Epoch ${item.epoch} occurs twice.`);
       item.counts = new Uint32Array(boardWidth * boardHeight);
+      item.placement_count = item.placements.length;
       for (const {x, y} of item.placements) {
         if (!Number.isInteger(x) || x < 0 || x >= boardWidth ||
             !Number.isInteger(y) || y < 0 || y >= boardHeight)
@@ -114,12 +171,11 @@
     return [...parsed.values()].sort((a, b) => a.epoch - b.epoch);
   }
 
-  function drawHistory(active) {
-    const canvas = $('history');
+  function drawSeries(canvas, series, min, last, active, legend) {
     const ctx = canvas.getContext('2d');
-    const left = 52, right = 620, top = 30, bottom = 310;
-    const last = rows.at(-1)?.epoch ?? 1;
-    const x = epoch => last <= 1 ? (left + right) / 2 : left + (right - left) * (epoch - 1) / (last - 1);
+    const left = 52, right = 620, top = 26, bottom = canvas.height - 40;
+    const span = last - min;
+    const x = epoch => span === 0 ? (left + right) / 2 : left + (right - left) * (epoch - min) / span;
     const y = rate => bottom - (bottom - top) * rate;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.font = '14px Segoe UI, sans-serif';
@@ -136,27 +192,32 @@
       ctx.fillText(Math.round(fraction * 100) + '%', left - 9, y(fraction));
     }
     ctx.textAlign = 'center';
-    const axisEpochs = new Set(Array.from({length: Math.min(last, 6)}, (_, i) =>
-      1 + Math.round(i * (last - 1) / Math.max(1, Math.min(last, 6) - 1))));
+    const steps = Math.min(span, 5);
+    const axisEpochs = new Set(Array.from({length: steps + 1}, (_, i) =>
+      min + Math.round(i * span / Math.max(1, steps))));
     for (const epoch of axisEpochs) ctx.fillText(epoch, x(epoch), bottom + 20);
-    if (!rows.length) return;
-    ctx.strokeStyle = '#00695d';
-    ctx.fillStyle = '#00695d';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    rows.forEach((row, i) => {
-      if (i === 0) ctx.moveTo(x(row.epoch), y(row.win_rate));
-      else ctx.lineTo(x(row.epoch), y(row.win_rate));
-    });
-    ctx.stroke();
-    for (const row of rows) {
+    for (const {points, color, key} of series) {
+      ctx.strokeStyle = ctx.fillStyle = color;
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(x(row.epoch), y(row.win_rate), row === active ? 6 : 3, 0, 2 * Math.PI);
-      ctx.fill();
+      points.forEach((row, i) => {
+        if (i === 0) ctx.moveTo(x(row.epoch), y(row[key]));
+        else ctx.lineTo(x(row.epoch), y(row[key]));
+      });
+      ctx.stroke();
+      for (const row of points) {
+        ctx.beginPath();
+        ctx.arc(x(row.epoch), y(row[key]), row === active ? 6 : points.length > 80 ? 1.5 : 3, 0, 2 * Math.PI);
+        ctx.fill();
+      }
     }
-    canvas.setAttribute('aria-label', active
-      ? `Win-rate chart from epoch 1 to ${last}. Epoch ${active.epoch}: ${percent(active.win_rate)}.`
-      : `Win-rate chart from epoch 1 to ${last}.`);
+    canvas.setAttribute('aria-label', legend);
+  }
+
+  function drawHistory(active) {
+    const last = rows.at(-1)?.epoch ?? 1;
+    const label = active ? `Epoch ${active.epoch} win rate ${percent(active.win_rate)}.` : 'Win rate by epoch.';
+    drawSeries($('history'), [{points: rows, color: '#00695d', key: 'win_rate'}], 1, last, active, label);
   }
 
   function drawArena(row) {
@@ -187,14 +248,14 @@
     });
     ctx.globalAlpha = 1;
     canvas.setAttribute('aria-label', row
-      ? `Arena heatmap for epoch ${row.epoch} with ${row.placements.length} card placements. Player side is at the bottom.`
+      ? `Arena heatmap for epoch ${row.epoch} with ${row.placement_count} card placements. Player side is at the bottom.`
       : 'Arena awaiting an evaluated epoch.');
   }
 
   function selectEpoch() {
     const epoch = Number(slider.value);
     const row = rows.find(item => item.epoch === epoch);
-    $('selected').textContent = `Epoch ${epoch} · ${row ? fmt.format(row.placements.length) + ' placements' : 'No evaluation'}`;
+    $('selected').textContent = `Epoch ${epoch} · ${row ? fmt.format(row.placement_count) + ' placements' : 'No evaluation'}`;
     $('wins').textContent = row ? percent(row.win_rate) : '—';
     $('reward').textContent = row ? row.mean_reward.toFixed(3) : '—';
     $('games').textContent = row?.games ?? '—';
@@ -202,8 +263,8 @@
     drawArena(row);
   }
 
-  function load(raw, name) {
-    rows = parseLog(raw);
+  function loadRows(source, name) {
+    rows = source;
     peak = rows.reduce((max, row) => Math.max(max, ...row.counts), 0);
     const last = rows.at(-1).epoch;
     slider.max = last;
@@ -215,20 +276,68 @@
     selectEpoch();
   }
 
+  function addRow(body, values) {
+    const row = body.insertRow();
+    for (const value of values) row.insertCell().textContent = value;
+  }
+
+  function showEvidence(data) {
+    const selected = data.selected;
+    $('demo-checkpoint').textContent = `Epoch ${selected.epoch}`;
+    $('parameters').textContent = fmt.format(selected.parameters);
+    $('episodes').textContent = fmt.format(selected.episodes_completed);
+    if (!$('file').files.length && data.original.length) {
+      const original = data.original.map(row => {
+        const counts = new Uint32Array(boardWidth * boardHeight);
+        for (const [cell, count] of Object.entries(row.tiles)) counts[cell] = count;
+        return {...row, counts};
+      });
+      loadRows(original, 'the original training run');
+    }
+    const validation = data.validation;
+    if (validation.length) {
+      const latest = validation.at(-1);
+      const mirror = latest.results[0];
+      const heldout = latest.results.slice(1);
+      const heldoutGames = heldout.reduce((n, arm) => n + arm.n, 0);
+      const label = `Epoch ${latest.epoch} · Mirror ${percent(latest.mirror_win_rate)} (${mirror.n} matches) · Held-out ${percent(latest.holdout_win_rate)} (${heldoutGames} across three decks)`;
+      drawSeries($('validation'), [
+        {points: validation, key: 'mirror_win_rate', color: '#00695d'},
+        {points: validation, key: 'holdout_win_rate', color: '#a65034'},
+      ], validation[0].epoch, latest.epoch, latest, label);
+      $('validation-status').textContent = label;
+    }
+    for (const row of data.baseline) {
+      addRow($('baseline'), [row.opponent, row.n ?? row.total_games, percent(row.win_rate ?? row.mean_win_rate)]);
+    }
+    if (data.independent) {
+      $('final-status').textContent = `Seed ${data.independent.seed} · ${data.independent.episodes_per_deck} matches per deck · Greedy actions`;
+      $('final-results').hidden = false;
+      for (const result of data.independent.results) {
+        const s = result._summary;
+        addRow($('final'), [result.label, `${s.wins}/${s.games}`, s.ci95.map(percent).join('–'),
+          `${s.heldout.wins}/${s.heldout.n}`, `${s.builtin_mirror.wins}/${s.builtin_mirror.n}`]);
+      }
+    }
+    const latency = Object.entries(data.latency).map(([stage, stats]) =>
+      `${stage} ${stats.median_ms.toFixed(1)} ms (n=${stats.n})`).join(' · ');
+    if (latency) $('latency').textContent = `Fixture medians with training active · ${latency}`;
+  }
+
   slider.addEventListener('input', selectEpoch);
   $('file').addEventListener('change', async ({target}) => {
     const file = target.files[0];
     if (!file) return;
-    try { load(await file.text(), file.name); }
+    try { loadRows(parseLog(await file.text()), file.name); }
     catch (error) { $('status').textContent = error.message; }
   });
   drawHistory();
   drawArena();
   if (location.protocol !== 'file:') {
-    fetch('logs/progress.jsonl', {cache: 'no-store'}).then(response => {
+    fetch('dashboard_data.json', {cache: 'no-store'}).then(response => {
       if (!response.ok) throw new Error();
-      return response.text();
-    }).then(raw => { if (!$('file').files.length) load(raw, 'logs/progress.jsonl'); })
+      return response.json();
+    }).then(showEvidence)
       .catch(() => {});
   }
 </script>

@@ -1,0 +1,109 @@
+{
+  "seed": 20261204,
+  "episodes_per_deck": 1,
+  "stage": 4,
+  "action_selection": "greedy",
+  "mirror_games": 1,
+  "smoke": true,
+  "protocol": "smoke",
+  "interval_method": "95% Wilson win proportion, descriptive pooled estimates",
+  "results": [
+    {
+      "label": "epoch_250.pt",
+      "checkpoint_meta": {
+        "epoch": 250,
+        "update": 1250,
+        "episodes_completed": 7994,
+        "deck": [
+          15,
+          6,
+          25,
+          40,
+          24,
+          72,
+          33,
+          7
+        ],
+        "obs_size": 13977,
+        "sha256": "770da7b081ba60344f85bcd07456ef05da4b76e3159473b531a1ef0a6541489a"
+      },
+      "rows": [
+        {
+          "deck": "hog_26_mirror",
+          "matches": [
+            {
+              "seed": 20261204,
+              "outcome": "win"
+            }
+          ]
+        }
+      ],
+      "builtin_mirror_matches": [
+        {
+          "seed": 20261205,
+          "outcome": "win"
+        }
+      ],
+      "_summary": {
+        "n": 1,
+        "wins": 1,
+        "losses": 0,
+        "draws": 0,
+        "win_rate": 1.0,
+        "ci95": [
+          0.20654329147389294,
+          1.0
+        ],
+        "games": 1,
+        "heldout": {
+          "n": 0,
+          "wins": 0,
+          "losses": 0,
+          "draws": 0,
+          "win_rate": null,
+          "ci95": null
+        },
+        "heldout_win_rate": null,
+        "heldout_games": 0,
+        "heldout_decks": [],
+        "per_deck": [
+          {
+            "n": 1,
+            "wins": 1,
+            "losses": 0,
+            "draws": 0,
+            "win_rate": 1.0,
+            "ci95": [
+              0.20654329147389294,
+              1.0
+            ],
+            "deck": "hog_26_mirror"
+          }
+        ],
+        "mirror": {
+          "n": 1,
+          "wins": 1,
+          "losses": 0,
+          "draws": 0,
+          "win_rate": 1.0,
+          "ci95": [
+            0.20654329147389294,
+            1.0
+          ],
+          "deck": "hog_26_mirror"
+        },
+        "builtin_mirror": {
+          "n": 1,
+          "wins": 1,
+          "losses": 0,
+          "draws": 0,
+          "win_rate": 1.0,
+          "ci95": [
+            0.20654329147389294,
+            1.0
+          ]
+        }
+      }
+    }
+  ]
+}

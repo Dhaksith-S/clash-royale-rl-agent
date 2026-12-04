@@ -493,6 +493,9 @@ __pycache__/
 !.env.example
 
 # Curated, publishable copies for PS-AI-02.
+/integration/battle_validation/
+/integration/wgc_check/
+/integration/debug_manual/
 !/submission/
 !/submission/checkpoints/
 !/submission/logs/

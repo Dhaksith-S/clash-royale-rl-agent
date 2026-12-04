@@ -648,6 +648,7 @@
   <div class="header-left">
     <h1>🏰 Clash Royale Env — Replay Viewer</h1>
     <span class="badge" id="fileNameBadge">No file</span>
+    <span class="badge" id="demoMetaBadge" style="display:none"></span>
     <span class="result-badge" id="resultBadge"></span>
   </div>
   <button class="file-input-btn" style="font-size:12px; padding:5px 14px;" onclick="document.getElementById('fileInput').click()">Load New</button>
@@ -683,6 +684,12 @@
   </div>
 
   <div class="sidebar">
+    <!-- Simulator demo setup. Hidden unless the replay carries demoMeta. -->
+    <div class="panel" id="demoPanel" style="display:none">
+      <div class="panel-title">Match Setup</div>
+      <div id="demoPanelBody" style="font-size:12px; line-height:1.55; color:var(--text-secondary)"></div>
+    </div>
+
     <!-- Match state -->
     <div class="panel">
       <div class="panel-title">Elixir</div>
@@ -1074,8 +1081,43 @@ function initViewer() {
   detectAllEvents();
   matchResult = computeMatchResult();
   updateResultBadge();
+  renderDemoMeta();
   renderTick();
   updateUI();
+}
+
+// demoMeta is written by python_ai/tools/demo_match.py. Replays from the
+// trainer have none, and the panel stays hidden rather than inventing values.
+function renderDemoMeta() {
+  const m = gameData && gameData.demoMeta;
+  const panel = document.getElementById('demoPanel');
+  const body = document.getElementById('demoPanelBody');
+  const badge = document.getElementById('demoMetaBadge');
+  if (!m) {
+    panel.style.display = 'none';
+    badge.style.display = 'none';
+    return;
+  }
+  const meta = m.checkpoint_meta || {};
+  const epoch = meta.epoch !== undefined ? `epoch ${meta.epoch}` : 'epoch ?';
+  const updates = (meta.updates_completed !== undefined) ? meta.updates_completed
+                 : ((meta.update !== undefined) ? meta.update : '?');
+  const rows = [
+    ['Mode', m.kind || 'replay'],
+    ['Model', `${m.checkpoint_name || '?'} (${epoch}, update ${updates})`],
+    ['Opponent', `${m.opponent_name || '?'} — ${m.opponent_policy || 'simulator'}`],
+    ['Opp. deck', (m.opponent_deck || []).map(c => c.name).join(', ') || '?'],
+    ['Seed', m.seed],
+    ['Decisions', `${m.decisions} (${m.agent_plays} cards played)`],
+  ];
+  body.innerHTML = rows.map(([k, v]) =>
+    `<div style="display:flex; gap:8px; margin-bottom:5px">` +
+    `<span style="min-width:62px; color:var(--text-muted); font-weight:600">${k}</span>` +
+    `<span style="flex:1; word-break:break-word">${v}</span></div>`).join('');
+  panel.style.display = '';
+  badge.textContent = `${m.kind || 'replay'} · ${m.checkpoint_name || ''} · ${m.opponent_name || ''}`;
+  badge.title = m.note || '';
+  badge.style.display = '';
 }
 
 // Winner detection reads the verdict the engine wrote into the replay; it does
@@ -2296,6 +2338,30 @@ btnStepFwd.addEventListener('click', () => {
   setPlaying(false);
   if (currentTick < gameData.ticks.length - 1) { currentTick++; renderTick(); updateUI(); }
 });
+// ?replay=../replays/x.json&autoplay=1, used by demo.ps1 over a local HTTP
+// server. file:// cannot fetch, so this path is HTTP-only on purpose.
+const viewerParams = new URLSearchParams(location.search);
+const replayUrl = viewerParams.get('replay');
+if (replayUrl) {
+  fetch(replayUrl).then(r => {
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    return r.json();
+  }).then(blob => {
+    gameData = blob;
+    initViewer();
+    dropOverlay.classList.add('hidden');
+    document.getElementById('fileNameBadge').textContent =
+      viewerParams.get('label') || replayUrl.split('/').pop();
+    const startTick = parseInt(viewerParams.get('tick'), 10);
+    if (Number.isFinite(startTick) && startTick > 0) {
+      currentTick = Math.min(startTick, gameData.ticks.length - 1);
+      renderTick();
+      updateUI();
+    }
+    if (viewerParams.get('autoplay') === '1') setPlaying(true);
+  }).catch(err => alert(`Could not load ${replayUrl}: ${err.message}`));
+}
+
 scrubber.addEventListener('input', () => {
   if (!gameData) return;
   setPlaying(false);

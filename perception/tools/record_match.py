@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import queue
 import shutil
 import sys
@@ -32,7 +33,7 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from capture.window import WindowSource  # noqa: E402
+from capture.window import GameRectError, WindowSource  # noqa: E402
 
 # PNG compression on a 549x976 frame: level 0 costs 68 ms, 1 costs 177, 3 costs
 # 247, 6 costs 552. At 10 fps the budget is 100 ms, so encoding runs on workers
@@ -66,6 +67,11 @@ def main() -> int:
                     help="hard stop; a 3-minute match plus overtime and lobby")
     ap.add_argument("--window", default="BlueStacks App Player")
     args = ap.parse_args()
+    if not all(math.isfinite(value) and value > 0 for value in (args.fps, args.seconds)):
+        ap.error("fps and duration must be finite and positive")
+    args.out = args.out.resolve()
+    if args.out.exists() and (not args.out.is_dir() or any(args.out.iterdir())):
+        ap.error("choose a new or empty recording directory")
 
     expect = int(args.fps * args.seconds)
     need = expect * BYTES_PER_FRAME_ESTIMATE + DISK_MARGIN_BYTES
@@ -83,12 +89,20 @@ def main() -> int:
     print(f"stop early: create {stop_file}")
 
     source = WindowSource(args.window)
-    print(f"game frame: {source.size[0]} x {source.size[1]}   "
+    try:
+        size = source.size
+    except Exception:
+        source.close()
+        raise
+    print(f"game frame: {size[0]} x {size[1]}   "
           f"capture {source.fps:.1f} fps")
 
     work: queue.Queue = queue.Queue(maxsize=QUEUE_DEPTH)
     dropped = 0
     stalled = 0
+    invalid = 0
+    errors = queue.SimpleQueue()
+    reason = "duration elapsed"
 
     def writer():
         while True:
@@ -97,9 +111,14 @@ def main() -> int:
                 work.task_done()
                 return
             path, image = item
-            cv2.imwrite(str(path), image,
-                        [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION])
-            work.task_done()
+            try:
+                if not cv2.imwrite(str(path), image,
+                                   [cv2.IMWRITE_PNG_COMPRESSION, PNG_COMPRESSION]):
+                    raise OSError(f"could not write {path.name}")
+            except Exception as exc:
+                errors.put((path.name, str(exc)))
+            finally:
+                work.task_done()
 
     threads = [threading.Thread(target=writer, daemon=True)
                for _ in range(WRITER_THREADS)]
@@ -114,7 +133,13 @@ def main() -> int:
     try:
         while True:
             now = time.perf_counter()
-            if now - t0 >= args.seconds or stop_file.exists():
+            if now - t0 >= args.seconds:
+                break
+            if stop_file.exists():
+                reason = "operator stop"
+                break
+            if source.closed:
+                reason = "capture window closed"
                 break
             if now < next_due:
                 time.sleep(min(0.005, next_due - now))
@@ -125,10 +150,17 @@ def main() -> int:
 
             # read_new, not read: a duplicated surface would enter the manifest
             # as two observations of one instant.
-            frame = source.read_new(timeout_s=1.0)
+            try:
+                frame = source.read_new(timeout_s=1.0)
+            except GameRectError:
+                invalid += 1
+                continue
             if frame is None:
                 stalled += 1
                 continue
+            if frame.size != size:
+                reason = "window crop resized"
+                break
             name = f"f{len(rows):05d}.png"
             try:
                 work.put_nowait((args.out / name, frame.image))
@@ -148,36 +180,44 @@ def main() -> int:
                       f"queue {work.qsize()}  dropped {dropped}  stalled {stalled}")
                 last_report = now
     except KeyboardInterrupt:
-        print("\ninterrupted")
+        reason = "operator interrupt"
     finally:
         source.close()
         for _ in threads:
             work.put(None)
         work.join()
 
+    failures = {}
+    while not errors.empty():
+        name, message = errors.get_nowait()
+        failures[name] = message
+    rows = [row for row in rows if row["file"] not in failures]
     elapsed = time.perf_counter() - t0
     manifest = {
         "frames": rows,
         "count": len(rows),
         "dropped": dropped,
         "stalled": stalled,
+        "invalid_crops": invalid,
+        "write_failures": len(failures),
+        "stop_reason": reason,
         "elapsed_s": round(elapsed, 3),
         "achieved_fps": round(len(rows) / elapsed, 3) if elapsed else 0.0,
         "target_fps": args.fps,
-        "size": list(source.size) if rows else None,
-        "window": args.window,
-        "stop_file": str(stop_file),
+        "size": list(size) if rows else None,
         "note": "variable-rate by nature; use wall_time_ms, never index/fps",
     }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1),
                                             encoding="utf-8")
     print(f"\n{len(rows)} frames in {elapsed:.1f}s "
-          f"({manifest['achieved_fps']:.1f} fps) -> {args.out}")
+          f"({manifest['achieved_fps']:.1f} fps) -> {args.out}; {reason}")
     if rows and manifest["achieved_fps"] < args.fps * 0.8:
         print(f"WARNING: achieved {manifest['achieved_fps']:.1f} fps against a "
               f"{args.fps} target -- placement instants will be coarser than "
               "planned. Check what else is using the CPU.")
-    return 0
+    if failures:
+        print(f"ERROR: {len(failures)} frame writes failed")
+    return 1 if not rows or failures else 0
 
 
 if __name__ == "__main__":

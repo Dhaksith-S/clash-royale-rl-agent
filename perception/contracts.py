@@ -280,6 +280,26 @@ class GameState:
     "side_disagreement" or "off_board_detections". Consumers gate on these
     rather than re-deriving the conditions from the numeric fields."""
 
+    opp_deployments: tuple["PlacementEvent", ...] = ()
+    """Opponent deployments observed so far THIS MATCH, oldest first, from
+    live/opponent_state.py. Empty means "no evidence", never "nothing was
+    played" -- spells put no body on the board and a body under a UI overlay
+    is missed. The only sanctioned consumer is the engine's opponent-cycle
+    recorder (`ClashEnv.note_played_card(1, id)`), which is what the encoder's
+    docstring says should fill those blocks; it is not itself an observation
+    feature, and adding it as one would change the trained layout."""
+
+    opp_elixir_estimate: float | None = None
+    """Derived opponent elixir, or None when no model is running. An ESTIMATE:
+    there is no opponent bar on screen, and it is only as good as the
+    deployment recall that feeds it. None, never 0.0, for the same reason as
+    `opp_elixir_spent` -- "not measured" and "spent nothing" must stay
+    distinguishable."""
+
+    match_id: int | None = None
+    opponent_plays: tuple[tuple[int, int], ...] = ()
+    """Confirmed cycle history as of this board, in (tick, card ID) order."""
+
 
 @dataclass(frozen=True)
 class BoardGeometry:
