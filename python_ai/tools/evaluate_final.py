@@ -14,7 +14,9 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from python_ai.tools.compare_checkpoints import HOLDOUT, VALIDATION_SEED, read_training_checkpoint
+from python_ai.tools.compare_checkpoints import (
+    FINAL_SEED, HOLDOUT, VALIDATION_SEED, read_training_checkpoint,
+)
 import clash_royale_env as engine
 from python_ai.deck import SHIPPED_DECK
 from python_ai.envs.gym_wrapper import DEFAULT_DECK_ABILITY_SLOTS, MicroRoyaleEnv
@@ -24,7 +26,7 @@ from python_ai.opponents import deck_pool
 from python_ai.search.search import greedy_from_logits, policy_head
 
 MIRROR_DECK = "hog_26_mirror"
-DEFAULT_SEED = 20261205
+SMOKE_SEEDS_USED = {20261204, 20261205}
 MAX_TICKS = 3600
 DECISION_TICKS = 10
 
@@ -150,15 +152,13 @@ def main():
     ap.add_argument("--episodes", type=int, default=8, help="matches per UtilityTeacher deck")
     ap.add_argument("--mirror-games", type=int, default=50)
     ap.add_argument("--stage", type=int, choices=(4,), default=4)
-    ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    ap.add_argument("--seed", type=int, default=FINAL_SEED)
     ap.add_argument("--out-dir", type=Path, default=ROOT / "integration" / "eval" / "final")
     ap.add_argument("--smoke", action="store_true",
                     help="one match per checkpoint against the teacher mirror, plus one heuristic match")
     args = ap.parse_args()
     if args.episodes < 1 or args.mirror_games < 1:
         ap.error("match counts must be positive")
-    if args.smoke and args.seed == DEFAULT_SEED:
-        ap.error("pass a separate seed for the smoke test")
     if args.seed < 0 or args.seed in (71501, VALIDATION_SEED, 555001):
         ap.error("use a fresh nonnegative seed outside recorded baseline and validation suites")
 
@@ -168,6 +168,11 @@ def main():
     if args.smoke:
         decks = [deck for deck in decks if deck.name == MIRROR_DECK]
     episodes, mirror_games = (1, 1) if args.smoke else (args.episodes, args.mirror_games)
+    seed_end = args.seed + len(decks) * episodes + mirror_games
+    if args.smoke and args.seed <= FINAL_SEED < seed_end:
+        ap.error("use a smoke seed range that excludes the reserved final seed")
+    if not args.smoke and any(args.seed <= seed < seed_end for seed in SMOKE_SEEDS_USED):
+        ap.error("seed range overlaps the published evaluator smoke (20261204 and 20261205)")
     out_dir = args.out_dir.resolve()
     summary_path = out_dir / f"{'smoke' if args.smoke else 'final'}_summary_seed{args.seed}.json"
     if summary_path.exists():

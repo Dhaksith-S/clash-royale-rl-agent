@@ -35,6 +35,7 @@ from python_ai.deck import SHIPPED_DECK
 
 BASELINE_EPOCH = 250
 VALIDATION_SEED = 880001
+FINAL_SEED = 20261206
 MIRROR = "builtin mirror"
 HOLDOUT = ("royal_hogs_furnace", "graveyard_control", "mega_knight_ram")
 BASELINE_MIRROR = {"win_rate": 0.98, "n": 50, "seed": 71501,
@@ -190,7 +191,7 @@ def main():
                     help="do not recommend below this mirror win rate")
     ap.add_argument("--min-mirror-games", type=int, default=10)
     ap.add_argument("--min-holdout-games", type=int, default=5)
-    ap.add_argument("--fresh-seed", type=int, default=20261205)
+    ap.add_argument("--fresh-seed", type=int, default=FINAL_SEED)
     ap.add_argument("--candidate-path", action="store_true",
                     help="print only the leading validation candidate's path")
     args = ap.parse_args()

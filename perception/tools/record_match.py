@@ -14,7 +14,7 @@ PNG, not video:
     updates); a video at nominal fps would bake in a constant-rate fiction.
     Each frame's real capture time goes in the manifest.
 
-Stops at `--seconds`, or when the manifest's `stop_file` is created, so a
+Stops at `--seconds`, or when a `STOP` file is created in the output directory, so a
 background recording can be ended cleanly from another process.
 """
 from __future__ import annotations
@@ -88,12 +88,20 @@ def main() -> int:
           f"(~{expect} frames, ~{expect * BYTES_PER_FRAME_ESTIMATE / 2**30:.1f} GiB)")
     print(f"stop early: create {stop_file}")
 
-    source = WindowSource(args.window)
+    try:
+        source = WindowSource(args.window)
+    except Exception as exc:
+        # The native error can include the account name in the window title.
+        print(f"Could not open capture window ({type(exc).__name__}). Open the game and restore its window.",
+              file=sys.stderr)
+        return 1
     try:
         size = source.size
-    except Exception:
+    except GameRectError:
         source.close()
-        raise
+        print("Could not locate the portrait game surface. Check the window size and try again.",
+              file=sys.stderr)
+        return 1
     print(f"game frame: {size[0]} x {size[1]}   "
           f"capture {source.fps:.1f} fps")
 
@@ -103,6 +111,7 @@ def main() -> int:
     invalid = 0
     errors = queue.SimpleQueue()
     reason = "duration elapsed"
+    capture_failed = False
 
     def writer():
         while True:
@@ -181,6 +190,9 @@ def main() -> int:
                 last_report = now
     except KeyboardInterrupt:
         reason = "operator interrupt"
+    except Exception as exc:
+        capture_failed = True
+        reason = f"capture interrupted ({type(exc).__name__})"
     finally:
         source.close()
         for _ in threads:
@@ -207,8 +219,9 @@ def main() -> int:
         "size": list(size) if rows else None,
         "note": "variable-rate by nature; use wall_time_ms, never index/fps",
     }
-    (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1),
-                                            encoding="utf-8")
+    temporary_manifest = args.out / "manifest.json.tmp"
+    temporary_manifest.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    temporary_manifest.replace(args.out / "manifest.json")
     print(f"\n{len(rows)} frames in {elapsed:.1f}s "
           f"({manifest['achieved_fps']:.1f} fps) -> {args.out}; {reason}")
     if rows and manifest["achieved_fps"] < args.fps * 0.8:
@@ -217,7 +230,7 @@ def main() -> int:
               "planned. Check what else is using the CPU.")
     if failures:
         print(f"ERROR: {len(failures)} frame writes failed")
-    return 1 if not rows or failures else 0
+    return 1 if not rows or failures or capture_failed else 0
 
 
 if __name__ == "__main__":

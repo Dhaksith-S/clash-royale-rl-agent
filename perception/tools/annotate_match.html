@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battle annotation</title>
+<style>
+  :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #17362c; background: #edf1ec; }
+  * { box-sizing: border-box; }
+  main { max-width: 1120px; margin: auto; padding: 1rem; }
+  header { border-bottom: 2px solid #274c3f; margin-bottom: 1rem; }
+  h1, h2, p { margin: 0 0 .65rem; }
+  h2 { font-size: 1.15rem; }
+  fieldset { margin: 0; padding: .8rem; border: 1px solid #afc3b6; }
+  legend { font-weight: 650; }
+  .layout { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 1rem; }
+  [hidden] { display: none; }
+  .panel { display: grid; gap: .8rem; align-content: start; min-width: 0; }
+  label { display: block; font-size: .9rem; }
+  label input, label select, label textarea { display: block; width: 100%; margin-top: .25rem; }
+  input, textarea, select, button { font: inherit; }
+  input, textarea, select { padding: .25rem; }
+  textarea { min-height: 4em; resize: vertical; }
+  button { padding: .25rem .65rem; cursor: pointer; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #087c60; }
+  img { display: block; width: 100%; max-height: 72vh; object-fit: contain; background: #d4ded7; }
+  .controls { display: flex; flex-wrap: wrap; gap: .4rem; }
+  #seek { width: 100%; }
+  .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+  output { display: block; min-height: 1.5em; }
+  li { margin-bottom: .35rem; }
+  @media (max-width: 750px) { .layout { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Battle annotation</h1>
+    <p>Review the original PNG sequence in capture order. Label visible evidence from one battle per recording.</p>
+    <label>Raw recording folder <input type="file" id="recording" webkitdirectory multiple></label>
+    <output id="status" role="status">Choose the recorder's raw folder.</output>
+  </header>
+  <div class="layout" id="editor" hidden>
+    <section class="panel" aria-label="Recording">
+      <img id="image" alt="Current battle recording frame">
+      <div class="controls">
+        <button id="prev" type="button">Previous frame</button>
+        <button id="next" type="button">Next frame</button>
+      </div>
+      <label>Recording position <input id="seek" type="range" min="0" value="0"></label>
+      <output id="position"></output>
+      <label>Optional analysis JSONL <input id="analysis" type="file" accept=".jsonl"></label>
+      <button type="button" id="next-analysis" disabled>Next analyzed frame</button>
+    </section>
+    <section class="panel" aria-label="Labels">
+      <fieldset>
+        <legend>Frame labels</legend>
+        <div class="row">
+          <label>Screen
+            <select id="screen">
+              <option value="">Unlabelled</option><option value="in_game">Battle</option>
+              <option value="lobby">Lobby</option><option value="end_of_game">Result</option>
+              <option value="connection_loss">Connection loss</option>
+              <option value="unknown">Unknown</option><option value="invalid">Invalid</option>
+            </select>
+          </label>
+          <label>Friendly elixir <input type="number" id="elixir" min="0" max="10" step="any"></label>
+        </div>
+        <label>Friendly hand, left to right
+          <input id="hand" placeholder="15, 6, 25, ?">
+        </label>
+        <p>Hog 15, Musketeer 6, Cannon 25, Ice Golem 40, Skeletons 24, Ice Spirit 72, Log 33, Fireball 7. Use ? for unreadable and -1 for empty.</p>
+        <label>Regular-time clock, seconds remaining <input type="number" id="timer" min="0" max="180" step="1"></label>
+        <label>Units as JSON with name, team, x and y
+          <textarea id="units" placeholder='[{"name":"Giant","team":"enemy","x":4,"y":19}]'></textarea>
+        </label>
+        <p>Engine tiles use x 0–17 left to right and y 0–33 from the friendly end. Use friendly, enemy or unknown for team. Save [] for a reviewed board with no units. Leave blank when unit labels are incomplete.</p>
+        <button id="save-frame" type="button">Save frame labels</button>
+      </fieldset>
+      <fieldset>
+        <legend>Visual events</legend>
+        <div class="row">
+          <label>Kind
+            <select id="kind"><option value="spell">Spell</option><option value="deployment">Troop deployment</option></select>
+          </label>
+          <label>Ownership
+            <select id="owner"><option value="unknown">Unknown</option><option value="friendly">Friendly</option><option value="enemy">Enemy</option></select>
+          </label>
+        </div>
+        <label>Card name <input id="name" list="spells" placeholder="Fireball or The Log"></label>
+        <datalist id="spells"><option value="Fireball"><option value="The Log"></datalist>
+        <div class="row">
+          <label>First visible frame <input id="first" type="number" min="0" step="1"><button type="button" id="mark-first">Use current</button></label>
+          <label>Last visible frame <input id="last" type="number" min="0" step="1"><button type="button" id="mark-last">Use current</button></label>
+        </div>
+        <label>Visual evidence <textarea id="evidence" placeholder="Visible trajectory, impact, direction, or matching friendly hand change"></textarea></label>
+        <p>Use one row per cast or deployment. Leave ownership unknown when the frames do not establish it.</p>
+        <div class="controls">
+          <button type="button" id="save-event">Add event</button>
+          <button type="button" id="save-review">Mark range reviewed for deployments</button>
+        </div>
+        <ol id="events"></ol>
+      </fieldset>
+      <div class="controls">
+        <button type="button" id="export">Export annotations</button>
+        <label>Continue from annotations <input type="file" id="import" accept=".json"></label>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const status = message => get('status').textContent = message;
+  let rows = [], files = new Map(), reviewed = new Set(), annotations, url;
+  const row = () => rows[Number(get('seek').value)];
+  const names = ['screen', 'elixir', 'hand', 'timer', 'units'];
+  function show() {
+    const frame = row();
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(files.get(frame.file));
+    get('image').src = url;
+    get('position').textContent = 'Frame ' + frame.index + ' at ' + (frame.wall_time_ms / 1000).toFixed(3) + ' s';
+    const label = annotations.frames.find(entry => entry.frame === frame.index) || {};
+    const values = [label.screen, label.elixir,
+      label.hand?.map(id => id ?? '?').join(', '), label.timer_remaining_s,
+      label.units === undefined ? '' : JSON.stringify(label.units)];
+    names.forEach((name, i) => get(name).value = values[i] ?? '');
+  }
+  function go(offset) {
+    get('seek').value = Math.max(0, Math.min(rows.length - 1, Number(get('seek').value) + offset));
+    show();
+  }
+  function list() {
+    const ul = get('events');
+    ul.replaceChildren();
+    function add(entries, label) {
+      entries.forEach((entry, i) => {
+        const item = document.createElement('li');
+        const remove = document.createElement('button');
+        item.append(document.createTextNode(label(entry) + ' '));
+        remove.type = 'button';
+        remove.textContent = 'Remove';
+        remove.onclick = () => { entries.splice(i, 1); list(); };
+        item.append(remove);
+        ul.append(item);
+      });
+    }
+    add(annotations.events, e => e.name + ' (' + e.owner + '), frames ' + e.first + '–' + e.last);
+    add(annotations.deployment_review, e => 'Deployments reviewed, frames ' + e.first + '–' + e.last);
+  }
+  get('recording').onchange = async event => {
+    try {
+      const selected = [...event.target.files];
+      const manifest = selected.find(file => file.name === 'manifest.json');
+      if (!manifest) throw Error('Choose the raw folder containing manifest.json.');
+      const bytes = await manifest.arrayBuffer();
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      const prefix = manifest.webkitRelativePath.slice(0, -manifest.name.length);
+      const dir = new Map(selected.filter(f => f.webkitRelativePath === prefix + f.name).map(f => [f.name, f]));
+      if (!parsed.frames?.length || parsed.frames.some(r => !dir.has(r.file))) {
+        throw Error('The manifest references missing frames.');
+      }
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      annotations = {version: 1, recording: [...new Uint8Array(hash)].map(n => n.toString(16).padStart(2, '0')).join(''),
+        frames: [], events: [], deployment_review: []};
+      rows = parsed.frames;
+      files = dir;
+      reviewed = new Set();
+      get('analysis').value = '';
+      get('next-analysis').disabled = true;
+      get('editor').hidden = false;
+      get('seek').max = rows.length - 1;
+      get('seek').value = 0;
+      list();
+      show();
+      status('Loaded ' + rows.length + ' timestamped frames.');
+    } catch (error) { status(error.message); }
+  };
+  get('analysis').onchange = async event => {
+    try {
+      const log = await event.target.files[0].text();
+      reviewed = new Set(log.split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
+        .filter(entry => entry.kind === 'board').map(entry => entry.frame));
+      get('next-analysis').disabled = reviewed.size === 0;
+      status('Loaded ' + reviewed.size + ' analyzed frame indexes.');
+    } catch (error) { status(error.message); }
+  };
+  get('next-analysis').onclick = () => {
+    const i = rows.findIndex((frame, j) => j > Number(get('seek').value) && reviewed.has(frame.index));
+    if (i < 0) { status('No more analyzed frames in this recording.'); return; }
+    get('seek').value = i;
+    show();
+  };
+  get('seek').oninput = show;
+  get('prev').onclick = () => go(-1);
+  get('next').onclick = () => go(1);
+  document.addEventListener('keydown', event => {
+    if (!rows.length || event.target.closest('input, textarea, select, button')) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      go(event.key === 'ArrowLeft' ? -1 : 1);
+    }
+  });
+  get('save-frame').onclick = () => {
+    try {
+      const label = {frame: row().index};
+      if (get('screen').value) label.screen = get('screen').value;
+      if (get('elixir').value) label.elixir = get('elixir').valueAsNumber;
+      if (get('timer').value) label.timer_remaining_s = get('timer').valueAsNumber;
+      if (!get('elixir').checkValidity() || !get('timer').checkValidity()) throw Error('Check elixir and timer bounds.');
+      const hand = get('hand').value.trim();
+      if (hand) {
+        label.hand = hand.split(',').map(value => value.trim());
+        if (label.hand.length !== 4 || !label.hand.every(id => /^(\?|-1|\d+)$/.test(id))) throw Error('Enter four hand IDs, ? or -1.');
+        label.hand = label.hand.map(id => id === '?' ? null : Number(id));
+      }
+      const units = get('units').value.trim();
+      if (units) {
+        label.units = JSON.parse(units);
+        if (!Array.isArray(label.units) || !label.units.every(unit => typeof unit.name === 'string' && unit.name.trim()
+          && ['friendly', 'enemy', 'unknown'].includes(unit.team) && typeof unit.x === 'number' && unit.x >= 0 && unit.x < 18
+          && typeof unit.y === 'number' && unit.y >= 0 && unit.y < 34)) throw Error('Check unit names, teams and tile positions.');
+      }
+      annotations.frames = annotations.frames.filter(e => e.frame !== label.frame);
+      if (Object.keys(label).length > 1) annotations.frames.push(label);
+      status('Saved labels for frame ' + label.frame + '.');
+    } catch (error) { status(error.message); }
+  };
+  get('mark-first').onclick = () => get('first').value = row().index;
+  get('mark-last').onclick = () => get('last').value = row().index;
+  function bounds() {
+    const first = get('first').valueAsNumber;
+    const last = get('last').valueAsNumber;
+    if (first > last || ![first, last].every(n => rows.some(frame => frame.index === n))) throw Error('Choose a valid first and last recorded frame.');
+    return {first, last};
+  }
+  get('save-event').onclick = () => {
+    try {
+      const event = {...bounds(), kind: get('kind').value, name: get('name').value.trim(),
+        owner: get('owner').value, evidence: get('evidence').value.trim()};
+      if (!event.name || !event.evidence) throw Error('Enter a card name and describe the visual evidence.');
+      if (event.kind === 'spell' && !['fireball', 'thelog'].includes(event.name.toLowerCase().replace(/[^a-z0-9]/g, ''))) throw Error('Spell recordings accept Fireball and The Log.');
+      if (annotations.events.some(e => e.first === event.first && e.last === event.last
+        && e.kind === event.kind && e.owner === event.owner && e.name.toLowerCase() === event.name.toLowerCase())) throw Error('This event is already recorded.');
+      annotations.events.push(event);
+      get('evidence').value = '';
+      list();
+      status('Saved event.');
+    } catch (error) { status(error.message); }
+  };
+  get('save-review').onclick = () => {
+    try {
+      annotations.deployment_review.push(bounds());
+      list();
+      status('Saved fully reviewed deployment range.');
+    } catch (error) { status(error.message); }
+  };
+  get('export').onclick = () => {
+    const link = document.createElement('a');
+    annotations.frames.sort((a, b) => a.frame - b.frame);
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(annotations, null, 2)], {type: 'application/json'}));
+    link.download = 'battle-' + annotations.recording.slice(0, 12) + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+  get('import').onchange = async event => {
+    try {
+      const data = JSON.parse(await event.target.files[0].text());
+      if (data.version !== 1 || data.recording !== annotations.recording
+        || !['frames', 'events', 'deployment_review'].every(key => Array.isArray(data[key]))) {
+        throw Error('These annotations do not match the selected recording.');
+      }
+      annotations = data;
+      list();
+      show();
+      status('Loaded existing annotations.');
+    } catch (error) { status(error.message); }
+  };
+</script>
+</body>
+</html>

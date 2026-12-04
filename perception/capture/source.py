@@ -15,8 +15,22 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Iterator
+import math
 
 import numpy as np
+
+
+def sample_timed(items, timestamp_ms, target_fps):
+    """Select by capture timestamps, without decoding the discarded items."""
+    if not math.isfinite(target_fps) or target_fps <= 0:
+        raise ValueError(f"sample_every: invalid target_fps {target_fps!r}")
+    interval_ms = 1000.0 / target_fps
+    next_due = float("-inf")
+    for item in items:
+        stamp = timestamp_ms(item)
+        if stamp + 1e-6 >= next_due:
+            yield item
+            next_due = stamp + interval_ms
 
 
 @dataclass(frozen=True)
@@ -79,13 +93,4 @@ class FrameSource(ABC):
         happens here once, by presentation time rather than index modulo, which
         stays correct whatever the source rate.
         """
-        if target_fps <= 0:
-            raise ValueError(f"sample_every: non-positive target_fps {target_fps!r}")
-        interval_ms = 1000.0 / target_fps
-        next_due = -1.0
-        for frame in self:
-            if frame.wall_time_ms + 1e-6 >= next_due:
-                yield frame
-                # Anchored to the frame actually taken, so a stall cannot cause
-                # a catch-up burst.
-                next_due = frame.wall_time_ms + interval_ms
+        yield from sample_timed(self, lambda frame: frame.wall_time_ms, target_fps)

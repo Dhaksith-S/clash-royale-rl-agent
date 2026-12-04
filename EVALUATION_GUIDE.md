@@ -27,12 +27,13 @@ Run these from the repository root.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 7 -Model original
+powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 7 -Model original -Live
 powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 5
 powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 3
 powershell -ExecutionPolicy Bypass -File .\record_battle.ps1 -Seconds 420
 ```
 
-Mode 7 generates a complete simulator replay and opens it. Mode 5 opens the evidence dashboard. Mode 3 analyzes a short temporal fixture using the checkpoint. For the recorder, open Google Play Games and keep the game window restored at a fixed size. When the frame size prints, play one practice battle manually and leave the window visible through the result. For a saved recording with `manifest.json`, use `.\demo.ps1 -Mode 3 -Frames <raw-directory>`. If the presentation port is occupied, use `-Port 8766`. The screenshots and replay can be inspected without a Python build.
+Mode 7 generates a complete simulator replay and opens it. Add `-Live` to see the simulator advance and save a replay of the same match. Mode 5 opens the evidence dashboard. Mode 3 analyzes a short temporal fixture using the checkpoint. For the recorder, open Google Play Games and keep the game window restored at a fixed size. When the frame size prints, play one practice battle manually and leave the window visible through the result. For a saved recording with `manifest.json`, use `.\demo.ps1 -Mode 3 -Frames <raw-directory>`. To label one recording, open [Battle annotation](perception/tools/annotate_match.html) locally and choose its raw frame directory. If the presentation port is occupied, use `-Port 8766`. The screenshots and replay can be inspected without a Python build.
 
 On the training workstation, use the commands below for candidate selection and the evaluator smoke. Mode 8 reads the local training outputs. The published snapshot contains the completed stage 4 validation summaries.
 
@@ -42,7 +43,7 @@ On the training workstation, use the commands below for candidate selection and 
 .\demo.ps1 -Mode 9 -Smoke
 ```
 
-After fine-tuning finishes, use `.\demo.ps1 -Mode 9 -Checkpoint <validation-shortlisted-checkpoint> -Seed 20261205`. That run uses greedy actions, UtilityTeacher stage 4, eight matches per deck across all 16 opponents and 50 additional built-in mirror matches per model. It pairs simulator and teacher seeds between checkpoints.
+After fine-tuning finishes, use `.\demo.ps1 -Mode 9 -Checkpoint <validation-shortlisted-checkpoint> -Seed 20261206`. The earlier evaluator smoke used 20261205 for its built-in mirror match. The paired run uses greedy actions, UtilityTeacher stage 4, eight matches per deck across all 16 opponents and 50 additional built-in mirror matches per model. It pairs simulator and teacher seeds between checkpoints.
 
 ## Tests
 

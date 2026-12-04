@@ -30,10 +30,11 @@ class Unit:
 
 @dataclass(frozen=True)
 class Position:
-    bbox: Tuple[int, int, int, int]
+    bbox: Tuple[int, int, int, int] | None
     conf: float
     tile_x: int
     tile_y: int
+    foot: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)

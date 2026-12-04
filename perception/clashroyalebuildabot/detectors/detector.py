@@ -16,7 +16,7 @@ from error_handling import WikifiedError
 class Detector:
     DECK_SIZE = 8
 
-    def __init__(self, cards, *, onnx_cpu_threads=None):
+    def __init__(self, cards, *, onnx_cpu_threads=None, unit_detector=None):
         if len(cards) != self.DECK_SIZE:
             raise WikifiedError(
                 "005", f"You must specify all {self.DECK_SIZE} of your cards"
@@ -26,13 +26,13 @@ class Detector:
 
         self.card_detector = CardDetector(self.cards)
         self.number_detector = NumberDetector()
-        self.unit_detector = UnitDetector(
+        self.unit_detector = unit_detector if unit_detector is not None else UnitDetector(
             os.path.join(MODELS_DIR, "units_M_480x352.onnx"), self.cards,
             cpu_threads=onnx_cpu_threads,
         )
         self.screen_detector = ScreenDetector()
 
-    def run(self, image) -> State | None:
+    def run(self, image, *, screen=None) -> State | None:
         logger.debug("Setting state...")
         retries = 3
         for attempt in range(retries):
@@ -40,7 +40,8 @@ class Detector:
                 cards, ready = self.card_detector.run(image)
                 allies, enemies = self.unit_detector.run(image)
                 numbers = self.number_detector.run(image)
-                screen = self.screen_detector.run(image)
+                if screen is None:
+                    screen = self.screen_detector.run(image)
 
                 state = State(allies, enemies, numbers, cards, ready, screen)
                 return state

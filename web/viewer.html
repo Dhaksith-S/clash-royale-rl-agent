@@ -1110,10 +1110,21 @@ function renderDemoMeta() {
     ['Seed', m.seed],
     ['Decisions', `${m.decisions} (${m.agent_plays} cards played)`],
   ];
-  body.innerHTML = rows.map(([k, v]) =>
-    `<div style="display:flex; gap:8px; margin-bottom:5px">` +
-    `<span style="min-width:62px; color:var(--text-muted); font-weight:600">${k}</span>` +
-    `<span style="flex:1; word-break:break-word">${v}</span></div>`).join('');
+  if (Number.isFinite(m.inference?.median_ms)) {
+    rows.push(['Inference', `${m.inference.median_ms.toFixed(2)} ms median · ${m.inference.device}`]);
+  }
+  body.replaceChildren(...rows.map(([key, value]) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex; gap:8px; margin-bottom:5px';
+    const title = document.createElement('span');
+    title.style.cssText = 'min-width:62px; color:var(--text-muted); font-weight:600';
+    title.textContent = key;
+    const content = document.createElement('span');
+    content.style.cssText = 'flex:1; word-break:break-word';
+    content.textContent = value;
+    row.append(title, content);
+    return row;
+  }));
   panel.style.display = '';
   badge.textContent = `${m.kind || 'replay'} · ${m.checkpoint_name || ''} · ${m.opponent_name || ''}`;
   badge.title = m.note || '';

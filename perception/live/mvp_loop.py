@@ -58,7 +58,7 @@ from live.adapter import build_game_state  # noqa: E402
 from live.decision import DEFAULT_TILE, Decision  # noqa: E402
 from live.elixir_ledger import ElixirLedger  # noqa: E402
 from live.hand_tracker import HandTracker  # noqa: E402
-from live.match_state import MatchState  # noqa: E402
+from live.match_state import CONTINUITY_GAP_MS, MatchState  # noqa: E402
 from live.opponent_cycle import OpponentCycle  # noqa: E402
 from live.opponent_state import OpponentStateEstimator  # noqa: E402
 from live.pipeline import PerceptionWorker, Stages  # noqa: E402
@@ -633,6 +633,7 @@ def main() -> int:
                          "missing file and --policy neural raised "
                          "FileNotFoundError before a single frame was read")
     ap.add_argument("--ckpt", type=Path, help="local weights from train_hackathon.py")
+    ap.add_argument("--policy-seed", type=int, help="reproduce the checkpoint's sampled decisions")
     ap.add_argument("--no-tactical", action="store_true",
                     help="disable the advisor override and solvency gate, so the "
                          "network alone decides where -- the A/B control arm")
@@ -653,6 +654,9 @@ def main() -> int:
                          "so this is the integration test the live path cannot "
                          "be: deterministic, repeatable, and runnable with no "
                          "emulator.")
+    ap.add_argument("--detector", choices=("original", "pbatch", "auto", "yolo-v8", "yolo-v9"),
+                    default="original",
+                    help="troop vision backend. Auto prefers verified PBatch weights.")
     ap.add_argument("--frames-fps", type=float, default=None,
                     help="treat --frames as a CONSTANT-RATE dump at this fps "
                          "(no manifest.json). Only correct for stills "
@@ -674,14 +678,23 @@ def main() -> int:
     ap.add_argument("--opp-elixir-min-confidence", type=float, default=0.5,
                     help="minimum opponent-elixir confidence before "
                          "--opp-elixir writes it")
+    ap.add_argument("--deploy-confidence", type=float, default=0.55,
+                    help="vision score required to confirm an opponent deployment")
+    ap.add_argument("--clock-anchor", help="recorded FRAME:SECONDS_REMAINING "
+                    "from a verified regular-time timer in the first battle segment")
     ap.add_argument("--debug-dir", type=Path, default=None,
                     help="write annotated frames and debug.jsonl here "
                          "(live/debug_view.py). One frame per second.")
     ap.add_argument("--analysis-fps", type=float, default=DECISION_HZ,
                     help="recorded-board analysis rate; policy stays at 1 Hz")
+    ap.add_argument("--debug-no-raw", action="store_true",
+                    help="skip duplicate raw JPEGs when lossless source frames are retained")
     ap.add_argument("--until-eof", action="store_true",
                     help="process the full recording regardless of analysis wall time")
     args = ap.parse_args()
+    if args.detector in ("yolo-v8", "yolo-v9"):
+        ap.error("SudhishNeel weights require clear reuse permission and a safe compatible export. "
+                 "Use --detector pbatch or original.")
     for name in ("seconds", "analysis_fps", "frames_fps"):
         value = getattr(args, name)
         if value is not None and (not math.isfinite(value) or value <= 0):
@@ -691,6 +704,10 @@ def main() -> int:
         raise SystemExit("--act makes no sense while replaying a recording")
     if args.until_eof and not args.frames:
         ap.error("--until-eof requires --frames")
+    if args.clock_anchor and not args.frames:
+        ap.error("--clock-anchor requires --frames")
+    if not 0 <= args.deploy_confidence <= 1:
+        ap.error("--deploy-confidence must be in [0, 1]")
     if args.act and not args.battle_mode:
         ap.error("--act requires --battle-mode training-camp or friendly-battle")
     if args.ensure_match and (not args.act or args.actuator != "bluestacks"
@@ -706,8 +723,14 @@ def main() -> int:
         checkpoint_policy = NeuralPolicy(
             args.ckpt, deck_ability_slots=len(ability_engine_slots(_training_deck_ids())),
             tactical=False, checkpoint_mode=True)
+        if args.policy_seed is not None:
+            if not 0 <= args.policy_seed < 2**63:
+                ap.error("--policy-seed must be in [0, 2^63)")
+            checkpoint_policy.torch.manual_seed(args.policy_seed)
     elif args.ckpt is not None:
         ap.error("--ckpt requires --policy checkpoint")
+    elif args.policy_seed is not None:
+        ap.error("--policy-seed requires --policy checkpoint")
 
     print(f"{'ACTING - will place real cards' if args.act else 'DRY RUN - watching only'}")
     if args.frames:
@@ -729,8 +752,37 @@ def main() -> int:
             print(f"replaying {source.frame_count} frames from {args.frames}")
     else:
         source = WindowSource(args.window)
+    clock_offset_ms = None
+    if args.clock_anchor:
+        try:
+            index_text, time_text = args.clock_anchor.split(":", 1)
+            anchor_index, remaining = int(index_text), float(time_text)
+            if not 0 <= remaining <= 180 or anchor_index < 0:
+                raise ValueError("anchor is outside regular match time")
+            if args.frames_fps:
+                if anchor_index >= source.frame_count:
+                    raise ValueError("anchor frame is outside the recording")
+                anchor_ms = anchor_index * 1000.0 / args.frames_fps
+            else:
+                anchor_ms = next(float(row["wall_time_ms"]) for row in source.rows
+                                 if int(row["index"]) == anchor_index)
+            clock_offset_ms = anchor_ms - (180.0 - remaining) * 1000.0
+        except (ValueError, StopIteration):
+            ap.error("--clock-anchor must name a recorded frame and 0–180 regular seconds remaining")
     # Small vision models run with fewer competing thread pools on this loop.
-    detector = Detector(DECK, onnx_cpu_threads=2)
+    unit_detector = None
+    detector_name = "original"
+    if args.detector in ("auto", "pbatch"):
+        from live.pbatch_tiles import BackendUnavailable, PBatchTileDetector
+        try:
+            unit_detector = PBatchTileDetector(threads=2)
+            detector_name = "pbatch"
+        except BackendUnavailable as exc:
+            if args.detector == "pbatch":
+                ap.error(str(exc))
+            print(f"PBatch unavailable ({exc}); falling back to original.")
+    detector = Detector(DECK, onnx_cpu_threads=2, unit_detector=unit_detector)
+    print(f"unit detector: {detector_name}")
 
     # Swap in the deck-restricted hand classifier at the composition root.
     # `Detector.run` calls `self.card_detector.run(image) -> (cards, ready)`
@@ -833,7 +885,7 @@ def main() -> int:
     debug = None
     if args.debug_dir is not None:
         from live.debug_view import DebugWriter  # noqa: PLC0415
-        debug = DebugWriter(args.debug_dir)
+        debug = DebugWriter(args.debug_dir, save_raw=not args.debug_no_raw)
         print(f"debug: annotated frames + JSONL -> {args.debug_dir}")
 
     if isinstance(source, WindowSource):
@@ -864,7 +916,7 @@ def main() -> int:
     # Opponent deployments, deck, cycle and elixir, from visible bodies only.
     # One instance per match: the trackers hold history and are reset on the
     # match transition above.
-    opponent = OpponentStateEstimator()
+    opponent = OpponentStateEstimator(min_confidence=args.deploy_confidence)
     match.on_change(lambda in_match: opponent.reset() if in_match else None)
     # Confirmed opponent deployments -> the observation's card-cycle block.
     # The engine's route is note_played_card(1, id), but this loop observes
@@ -878,14 +930,20 @@ def main() -> int:
     # screen clock reader does not transfer to this crop (README) and the
     # anchor's ~1 s error is small against every consumer here: the opponent
     # elixir model and the observation's time scalar.
-    match_t0 = {"ms": None}
-    match.on_change(lambda in_match: match_t0.update(ms=None))
+    match_t0 = {"ms": None, "partial_start": False}
+    first_arena_ms = None
+    last_arena_ms = None
+    entry_board = None
+    match.on_change(lambda in_match: match_t0.update(ms=None, partial_start=False))
 
     def match_clock(wall_time_ms: float) -> tuple[float, int]:
         """(elapsed_s, tick) for this frame, anchored at the match's first
         board. Called only while in match."""
         if match_t0["ms"] is None:
-            match_t0["ms"] = wall_time_ms
+            match_t0["ms"] = first_arena_ms if first_arena_ms is not None else wall_time_ms
+            if match.matches_seen == 1 and clock_offset_ms is not None:
+                match_t0["partial_start"] = match_t0["ms"] - clock_offset_ms >= CONTINUITY_GAP_MS
+                match_t0["ms"] = clock_offset_ms
         elapsed = max(0.0, (wall_time_ms - match_t0["ms"]) / 1000.0)
         return elapsed, int(round(elapsed * TICKS_PER_SECOND))
 
@@ -907,22 +965,40 @@ def main() -> int:
         """capture-frame -> (State, GameState). Runs on the thread that owns
         perception: the worker when pipelined, the loop when --serial.
         """
+        nonlocal first_arena_ms, last_arena_ms, entry_board
         perceive_started = time.perf_counter()
         t = perceive_started
         rgb = np.ascontiguousarray(frame.image[:, :, ::-1])
         native = Image.fromarray(rgb)
         small = native.resize((SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT), Image.LANCZOS)
         t = stages.time("1 decode+resize", t)
-        state = detector.run(small)
+        screen = detector.screen_detector.run(small)
+        if screen.name != "in_game":
+            first_arena_ms = last_arena_ms = None
+            entry_board = None
+            match.update(screen.name, frame.wall_time_ms)
+            if debug is not None:
+                debug.write_screen(frame, rgb, screen.name,
+                                   (time.perf_counter() - perceive_started) * 1000)
+            return screen, None
+        state = detector.run(small, screen=screen)
         detect_end = stages.time("2 detector.run", t)
         detect_ms = (detect_end - t) * 1000.0
         t = detect_end
         if state is None:
-            match.update("invalid")
+            first_arena_ms = last_arena_ms = None
+            entry_board = None
+            match.update("invalid", frame.wall_time_ms)
             if debug is not None:
-                debug.write_invalid(frame, detect_ms)
-            return None, None
-        in_match = match.update(state.screen.name) and state.screen.name == "in_game"
+                debug.write_screen(frame, rgb, "invalid",
+                                   (detect_end - perceive_started) * 1000)
+            return screen, None
+        if (last_arena_ms is None
+                or frame.wall_time_ms - last_arena_ms >= CONTINUITY_GAP_MS):
+            first_arena_ms = frame.wall_time_ms
+        last_arena_ms = frame.wall_time_ms
+        in_match = match.update(state.screen.name, frame.wall_time_ms)
+        starting_segment = in_match and match_t0["ms"] is None
         plays_before = len(ledger.plays)
         if in_match:
             # The reading's own capture time, not now(): the ledger models
@@ -945,9 +1021,22 @@ def main() -> int:
         # and its UI would be tracked as one.
         estimate = None
         if in_match:
+            if starting_segment and entry_board is not None:
+                # Bodies seen during the entry debounce were already on the
+                # board. They must not become deployments after an occlusion.
+                first_elapsed, first_tick = match_clock(entry_board.wall_time_ms)
+                opponent.update(entry_board.units, tick=first_tick,
+                                frame_index=entry_board.frame_index,
+                                wall_time_ms=entry_board.wall_time_ms,
+                                phase=phase_for_elapsed(first_elapsed))
+                entry_board = None
             estimate = opponent.update(
                 gs.units, tick=tick, frame_index=frame.index,
                 wall_time_ms=frame.wall_time_ms, phase=phase)
+            partial_start = match_t0["partial_start"]
+            if partial_start:
+                estimate = replace(estimate, elixir_confidence=0.0,
+                                   flags=(*estimate.flags, "opp_partial_start"))
             # Republished in full every board; the recorder keeps each play
             # once and in chronological order.
             opponent_cycle.record_new(estimate.new_deployments)
@@ -955,12 +1044,15 @@ def main() -> int:
                          opp_elixir_estimate=estimate.elixir,
                          match_id=match.matches_seen,
                          opponent_plays=opponent_cycle.plays)
-            if (args.opp_elixir
+            if (args.opp_elixir and not partial_start
                     and estimate.elixir_confidence
                     >= args.opp_elixir_min_confidence):
                 # Opt-in only: a lower bound on their spend, not a measurement.
                 gs = replace(gs, opp_elixir_spent=estimate.elixir_spent)
+        else:
+            entry_board = gs
 
+        raw_hand = gs.my_hand
         # The hand is replaced by the tracker's, not merged. The screen reading
         # still feeds the tracker as seed, tie-breaker between equal-cost cards
         # and desync detector, but the policy sees the FIFO's answer. Only in a
@@ -986,7 +1078,14 @@ def main() -> int:
         if debug is not None:
             debug.write_board(rgb, state, gs, estimate, detect_ms=detect_ms,
                               state_ms=(ready - t) * 1000.0,
-                              perceive_ms=(ready - perceive_started) * 1000.0)
+                              perceive_ms=(ready - perceive_started) * 1000.0,
+                              raw_hand=raw_hand,
+                              hand_reads=getattr(detector.card_detector, "last_reads", ())[1:5],
+                              detector=detector_name,
+                              unsupported=getattr(detector.unit_detector, "last_unsupported", ()),
+                              clock_source=("manual_regular_anchor" if
+                                            clock_offset_ms is not None and match.matches_seen == 1
+                                            else "first_in_game_frame") if in_match else None)
             stages.time("4 debug output", ready)
         return state, gs
 
@@ -1030,14 +1129,17 @@ def main() -> int:
             step = time.perf_counter()
             policy_now = now
             age_ms = 0.0
-            board_detect_ms = 0.0
+            captured_at = None
             board_index = n
             if pipelined:
                 snap = worker.latest()
+                if not worker.alive:
+                    if worker.last_error is not None:
+                        print(f"  perception stopped: {worker.last_error!r}")
+                    else:
+                        print("  capture window closed")
+                    break
                 if snap is None:
-                    if not worker.alive:
-                        print(f"  perception thread DIED: {worker.last_error!r}")
-                        break
                     # The first board takes a whole detection (0.6-2.4 s).
                     # Without a sleep this spins a core on `latest()` and
                     # contends for the GIL with the adapter it is waiting for.
@@ -1049,7 +1151,7 @@ def main() -> int:
                 step = time.perf_counter()
                 state, gs = snap.state, snap.game_state
                 age_ms = snap.age_ms(step)
-                board_detect_ms = snap.detect_ms
+                captured_at = snap.captured_at
                 board_index = snap.index
             else:
                 frame = (next(replay, None) if replay is not None
@@ -1064,7 +1166,8 @@ def main() -> int:
                     continue
                 board_index = frame.index
                 if frame.captured_at is not None:
-                    age_ms = (time.perf_counter() - frame.captured_at) * 1000.0
+                    captured_at = frame.captured_at
+                    age_ms = (time.perf_counter() - captured_at) * 1000.0
                 if replay is not None:
                     # A recording's frames are exactly one sample interval of
                     # GAME time apart, however long perceive() took on each.
@@ -1083,6 +1186,12 @@ def main() -> int:
             # triggering.
             if replay is None:
                 next_due = time.perf_counter() + 1.0 / DECISION_HZ
+            if args.act and match.matches_seen and not match.in_match:
+                print("Match ended; stopping input")
+                break
+            if gs is None:
+                print(f"  {now - t0:5.1f} {state.name[:10]:<10} no battle observation")
+                continue
 
             # Fold this board into every pending placement, once per board: the
             # loop can sample the same published board twice when the producer
@@ -1093,9 +1202,6 @@ def main() -> int:
                 last_observed = board_index
 
             in_game = gs.match_id is not None
-            if args.act and match.matches_seen and not match.in_match:
-                print("Match ended; stopping input")
-                break
             fresh = board_index != last_policy_board and age_ms <= MAX_STALENESS_MS
             policy_ms = None
             if in_game and fresh:
@@ -1104,7 +1210,11 @@ def main() -> int:
                     policy.on_screen_change(True)
                 last_policy_board, last_policy_match = board_index, gs.match_id
                 policy_started = time.perf_counter()
-                decision = policy.decide(gs, state.ready, policy_now)
+                policy_board = gs
+                if "side_disagreement" in gs.flags:
+                    policy_board = replace(gs, units=tuple(
+                        unit for unit in gs.units if unit.team_from_badge in (None, unit.team)))
+                decision = policy.decide(policy_board, state.ready, policy_now)
                 policy_ms = (time.perf_counter() - policy_started) * 1000.0
             else:
                 decision = Decision(None, DEFAULT_TILE,
@@ -1174,15 +1284,16 @@ def main() -> int:
             ages.append(age_ms)
             last_gs = gs
             if debug is not None and in_game:
+                live_latency = (None if captured_at is None else
+                                (time.perf_counter() - captured_at) * 1000)
                 debug.write_decision(decision, board_index, age_ms, ms,
-                                     act=args.act, policy_ms=policy_ms)
+                                     act=args.act, policy_ms=policy_ms,
+                                     capture_to_decision_ms=live_latency)
                 last_obs = getattr(policy, "last_observation", None)
                 if policy_ms is not None and last_obs is not None:
                     # The exact vector the checkpoint consumed, so a manual
                     # battle can be replayed offline.
-                    debug.write_observation(last_obs, board_index,
-                                            detect_ms=board_detect_ms,
-                                            decision_ms=ms)
+                    debug.write_observation(last_obs, board_index, decision_ms=ms)
             # [1:5], not [:4]: cards[0] is the "Next" preview. See
             # adapter._hand_ids.
             hand = ",".join(c.name[:6] for c in state.cards[1:5])

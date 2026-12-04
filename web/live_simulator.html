@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local simulator live view</title>
+<style>
+  :root { color-scheme: dark; background: #192420; color: #f4f5eb; font: 16px/1.5 system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  main { max-width: 1050px; margin: auto; padding: 1.5rem; }
+  h1, h2, p { margin: 0 0 .5rem; }
+  h2 { font-size: 1.18rem; }
+  header { padding-bottom: .75rem; border-bottom: 1px solid #729185; }
+  #status { font-variant-numeric: tabular-nums; color: #d2e6da; }
+  .game { display: grid; grid-template-columns: minmax(280px, 400px) minmax(0, 1fr); gap: 1.2rem; margin-top: 1.2rem; }
+  canvas { display: block; width: 100%; height: auto; border: 2px solid #729185; background: #34533c; }
+  .details { display: grid; gap: 1rem; align-content: start; }
+  section { background: #253630; border-inline-start: 4px solid #89b899; padding: .8rem 1rem; }
+  .blue { border-color: #8ec5ff; }
+  .red { border-color: #ed9e98; }
+  .quiet { color: #c0d5cb; }
+  @media (max-width: 700px) { .game { grid-template-columns: minmax(0, 1fr); } canvas { max-width: 370px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Local simulator live view</h1>
+    <p id="status" role="status">Waiting for the simulator.</p>
+  </header>
+  <div class="game">
+    <canvas id="arena" width="432" height="816" role="img" aria-label="Simulated arena with blue at the bottom"></canvas>
+    <div class="details">
+      <section>
+        <h2>Match setup</h2>
+        <p id="setup"></p>
+        <p id="deck" class="quiet"></p>
+      </section>
+      <section>
+        <h2>Agent decision</h2>
+        <p id="decision">Waiting for the first decision.</p>
+        <p id="inference" class="quiet"></p>
+      </section>
+      <section class="blue">
+        <h2>Blue · trained agent</h2>
+        <p id="hand0"></p><p id="elixir0"></p><p id="towers0"></p>
+      </section>
+      <section class="red">
+        <h2>Red · heuristic opponent</h2>
+        <p id="hand1"></p><p id="elixir1"></p><p id="towers1"></p>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const canvas = get('arena');
+  const ctx = canvas.getContext('2d');
+  const tile = canvas.width / 18;
+  const point = (x, y) => [(x + .5) * tile, (33.5 - y) * tile];
+  const run = new URLSearchParams(location.search).get('run');
+  let errors = 0;
+  let received = false;
+  let lastTick = -1;
+  let lastChange = performance.now();
+
+  function draw(units, decision) {
+    for (let y = 0; y < 34; y++) {
+      for (let x = 0; x < 18; x++) {
+        const river = y === 16 || y === 17;
+        const bridge = river && ((x >= 2 && x <= 3) || (x >= 14 && x <= 15));
+        ctx.fillStyle = bridge ? '#a67e50' : river ? '#3b8698' : (x + y) % 2 ? '#53794a' : '#587f4e';
+        const [cx, cy] = point(x, y);
+        ctx.fillRect(cx - tile / 2, cy - tile / 2, tile, tile);
+      }
+    }
+    for (const unit of units) {
+      const [x, y] = point(unit.x, unit.y);
+      const width = unit.tower ? 24 : unit.building ? 15 : 8;
+      ctx.fillStyle = unit.team === 0 ? '#3383c9' : '#c84e49';
+      ctx.strokeStyle = '#ffeadd';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (unit.tower || unit.building) ctx.rect(x - width, y - width, width * 2, width * 2);
+      else ctx.arc(x, y, width, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.font = '600 11px system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(unit.name.replaceAll('_', ' '), x, y - width - 4, 95);
+    }
+    if (decision?.actionCardId >= 0) {
+      const [x, y] = point(decision.actionX, decision.actionY);
+      ctx.strokeStyle = decision.actionAccepted ? '#f8df72' : '#fff';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, 14, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  function render(board) {
+    const s = board.setup;
+    get('setup').textContent = s.checkpoint + (s.epoch ? ' · epoch ' + s.epoch : '') +
+      ' · seed ' + s.seed + ' · vs ' + s.opponent;
+    get('deck').textContent = s.opponent_deck.join(' · ');
+    const remaining = Math.max(0, Math.ceil((board.max_ticks - board.tick) / 10));
+    get('status').textContent = (board.result ?? 'Simulation running') + ' · Tick ' + board.tick +
+      ' · ' + Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0') + ' to tick limit';
+    get('status').dataset.tick = board.tick;
+    const d = board.decision;
+    if (d) {
+      get('decision').textContent = d.actionCardId < 0 ? 'Wait' :
+        d.cardName + ' at (' + d.actionX + ', ' + d.actionY + ')' +
+          (d.actionAccepted ? ' · placed' : ' · engine rejected');
+      get('inference').textContent = d.inferenceMs.toFixed(2) + ' ms inference on ' + s.device +
+        ' · value ' + d.stateValue.toFixed(3);
+    }
+    board.players.forEach((player, team) => {
+      get('hand' + team).textContent = player.hand.join(' · ');
+      get('elixir' + team).textContent = 'Elixir ' + player.elixir.toFixed(1);
+      get('towers' + team).textContent = ['King', 'Left', 'Right'].map((name, slot) =>
+        name + ' ' + Math.round(player.towers[slot]) + ' HP').join(' · ');
+    });
+    draw(board.units, d);
+  }
+
+  async function poll() {
+    try {
+      const response = await fetch('../live/' + run + '/state.json', {cache: 'no-store'});
+      if (!response.ok) throw Error('Snapshot unavailable');
+      const board = await response.json();
+      errors = 0;
+      received = true;
+      render(board);
+      if (board.result) return;
+      if (board.tick !== lastTick) {
+        lastTick = board.tick;
+        lastChange = performance.now();
+      } else if (performance.now() - lastChange > 3000) {
+        get('status').textContent = 'Waiting for the simulator to advance past tick ' + lastTick + '.';
+      }
+    } catch {
+      if (++errors >= 10) get('status').textContent = received ?
+        'Simulator snapshot unavailable. Check the running command.' : 'Waiting for the first simulator snapshot.';
+    }
+    setTimeout(poll, 150);
+  }
+  draw([], null);
+  if (/^\d{8}_\d{6}_\d{3}$/.test(run ?? '') && location.protocol !== 'file:') poll();
+  else get('status').textContent = 'Launch the live view with demo.ps1 -Mode 7 -Live.';
+</script>
+</body>
+</html>

@@ -178,6 +178,7 @@ class DeckHandDetector:
         self.deck = list(deck)
         self.assign = assign
         self.min_score = min_score
+        self.last_reads: tuple[SlotRead, ...] = ()
 
         pool = load_pool(pool_dir)
         missing = [c.name for c in self.deck if c.name not in pool]
@@ -282,6 +283,7 @@ class DeckHandDetector:
         else:
             reads = self._hungarian(windows)
 
+        self.last_reads = tuple(reads)
         ready = self._detect_if_ready(windows[1:])
         return [r.card for r in reads], ready
 
@@ -304,9 +306,9 @@ class DeckHandDetector:
         reads = [SlotRead(Cards.BLANK, 0.0, 0.0, w.badge) for w in windows]
         for r, c in zip(rows, cols):
             row = scores[r]
-            order = np.argsort(row)[::-1]
             best = float(row[c])
-            second = float(row[order[1]]) if len(order) > 1 else 0.0
+            second = max((float(score) for i, score in enumerate(row) if i != c),
+                         default=0.0)
             card = self._cards[self._names[c]] if best >= self.min_score else Cards.BLANK
             reads[live[r]] = SlotRead(card, best, second,
                                       windows[live[r]].badge)

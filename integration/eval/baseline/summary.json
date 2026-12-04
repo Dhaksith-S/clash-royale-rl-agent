@@ -1,0 +1,46 @@
+{
+  "checkpoint": "integration/checkpoints/epoch_250.pt (episode 7994)",
+  "protocols": [
+    {
+      "opponent": "builtin heuristic, mirror deck, 1.0x",
+      "eval_seed": 71501,
+      "n": 50,
+      "win_rate": 0.98,
+      "source": "net_ab paired openings, greedy"
+    },
+    {
+      "opponent": "builtin heuristic, mirror deck, 1.35x",
+      "eval_seed": null,
+      "n": 32,
+      "win_rate": 0.6875,
+      "source": "net_ab paired openings, greedy"
+    },
+    {
+      "opponent": "UtilityTeacher stage 3, 16 meta decks, greedy",
+      "seed": 555001,
+      "n_per_deck": 3,
+      "total_games": 48,
+      "mean_win_rate": 0.0833,
+      "per_deck": {
+        "hog_26_mirror": 0.3333333333333333,
+        "dart_bait_cycle": 0.0,
+        "three_musketeers_bridge": 0.0,
+        "rg_fisherman_cycle": 0.0,
+        "miner_poison_control": 0.0,
+        "royal_hogs_furnace": 0.0,
+        "giant_double_dragon": 0.0,
+        "xbow_30_cycle": 0.0,
+        "pekka_bridge_spam": 0.0,
+        "wall_breakers_cycle": 1.0,
+        "golem_beatdown": 0.0,
+        "graveyard_control": 0.0,
+        "lavaloon": 0.0,
+        "classic_log_bait_inferno": 0.0,
+        "mega_knight_ram": 0.0,
+        "mortar_cycle": 0.0
+      },
+      "source": "measure_deck_matchups, integration/eval/baseline/epoch_250_teacher3_seed555001.json"
+    }
+  ],
+  "note": "win rate counts draw as 0 in measure_deck_matchups rows"
+}

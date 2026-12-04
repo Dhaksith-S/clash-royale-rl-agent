@@ -1,0 +1,2319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ELIXIRMIND LIVE — Neural Clash Royale Spectator</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #060910;
+    --bg2: #090e18;
+    --panel: #0d1421;
+    --panel2: #111a29;
+    --panel3: #162134;
+    --line: #1e2c42;
+    --line2: #2b3d59;
+    --text: #eef4ff;
+    --muted: #8295b1;
+    --dim: #5e708c;
+    --blue: #4d92ff;
+    --blue2: #7db6ff;
+    --purple: #a476ff;
+    --pink: #ff62a5;
+    --red: #ff6461;
+    --green: #3cdda0;
+    --gold: #f6c85c;
+    --grass-a: #78ad46;
+    --grass-b: #6a9f3c;
+    --river: #26b6d9;
+    --font: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 14px/1.45 var(--font);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+  body {
+    background:
+      radial-gradient(900px 550px at 12% -10%, rgba(77,146,255,.13), transparent 65%),
+      radial-gradient(800px 500px at 92% 0%, rgba(164,118,255,.12), transparent 60%),
+      linear-gradient(180deg, #070b13, #060910 60%);
+  }
+  button, select, input { font: inherit; }
+  button { color: inherit; }
+  .hidden { display: none !important; }
+  .mono { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+  .shell { max-width: 1560px; margin: 0 auto; padding: 16px 22px 40px; }
+
+  /* top bar */
+  .topbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding: 4px 0 14px; }
+  .brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
+  .mark {
+    width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center;
+    background: linear-gradient(145deg, #2160c8 0%, #5b3bd4 55%, #a476ff 100%);
+    font-weight: 900; font-size: 15px; letter-spacing: -.5px;
+    box-shadow: 0 8px 24px rgba(90,72,255,.35), inset 0 1px 0 rgba(255,255,255,.25);
+  }
+  .brand h1 { margin: 0; font-size: 20px; letter-spacing: 1.5px; font-weight: 800; line-height: 1.15; }
+  .brand h1 span { background: linear-gradient(90deg, var(--blue2), var(--purple)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand p { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; letter-spacing: .35px; }
+  .top-right { margin-left: auto; display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px;
+    border: 1px solid var(--line); background: rgba(13,20,33,.78); border-radius: 999px;
+    font-size: 12px; color: var(--muted); white-space: nowrap;
+  }
+  .chip strong { color: var(--text); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.live, .dot.running { background: var(--green); box-shadow: 0 0 0 4px rgba(60,221,160,.12); animation: pulse 1.8s infinite; }
+  .dot.replay, .dot.connecting, .dot.paused { background: var(--gold); }
+  .dot.finished, .dot.replay_end { background: var(--blue); }
+  .dot.error, .dot.stopped { background: var(--red); }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 7px rgba(60,221,160,.03); } }
+  .epoch {
+    background: linear-gradient(135deg, rgba(77,146,255,.15), rgba(164,118,255,.15));
+    border-color: rgba(122,139,255,.35); color: #cfe0ff;
+  }
+
+  /* tabs */
+  .tabs { display: flex; gap: 4px; overflow-x: auto; padding: 4px 0 0; border-bottom: 1px solid var(--line); }
+  .tab {
+    appearance: none; border: 0; background: transparent; color: var(--muted);
+    padding: 11px 16px 13px; cursor: pointer; font-weight: 700; font-size: 12px;
+    letter-spacing: .9px; position: relative; white-space: nowrap;
+  }
+  .tab:hover { color: #c8d7ee; }
+  .tab.active { color: #fff; }
+  .tab.active::after {
+    content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px;
+    background: linear-gradient(90deg, var(--blue), var(--purple)); border-radius: 2px;
+    box-shadow: 0 0 14px rgba(120,130,255,.7);
+  }
+  .tab .n { color: var(--dim); margin-right: 6px; font-size: 10.5px; }
+  .tab.active .n { color: var(--blue2); }
+
+  .panel { display: none; animation: fade .18s ease; }
+  .panel.active { display: block; }
+  @keyframes fade { from { opacity: .35; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+
+  /* mode launcher */
+  .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin: 14px 0; }
+  .mode {
+    text-align: left; border: 1px solid var(--line); background: rgba(13,20,33,.66);
+    border-radius: 12px; padding: 11px 13px; cursor: pointer; display: flex; gap: 11px;
+    align-items: center; min-width: 0; transition: border-color .15s, background .15s;
+  }
+  .mode:hover:not(:disabled) { border-color: var(--line2); background: var(--panel); }
+  .mode.active { border-color: rgba(77,146,255,.62); background: linear-gradient(135deg, rgba(77,146,255,.13), rgba(164,118,255,.06)); box-shadow: inset 0 0 0 1px rgba(77,146,255,.08); }
+  .mode:disabled { opacity: .52; cursor: not-allowed; }
+  .mode .ico {
+    width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none;
+    background: var(--panel3); border: 1px solid var(--line); font-size: 15px;
+  }
+  .mode.active .ico { background: rgba(77,146,255,.17); border-color: rgba(77,146,255,.4); }
+  .mode b { display: block; font-size: 12.5px; letter-spacing: .25px; }
+  .mode span { display: block; color: var(--muted); font-size: 10.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* main grid */
+  .watch { display: grid; grid-template-columns: minmax(360px, 500px) minmax(340px, 1fr); gap: 18px; align-items: start; }
+  .livebar {
+    display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin: 0 0 14px;
+    padding: 9px 11px; border: 1px solid rgba(77,146,255,.34); border-radius: 12px;
+    background: linear-gradient(90deg, rgba(23,43,78,.9), rgba(20,27,48,.72) 55%, rgba(13,20,33,.82));
+    box-shadow: inset 0 0 0 1px rgba(120,170,255,.05);
+  }
+  .livebar-title { display: flex; align-items: center; gap: 9px; min-width: 200px; flex: 1; }
+  .livebar-title b { display: block; font-size: 10.5px; letter-spacing: 1.2px; color: #d8e8ff; }
+  .livebar-title span { display: block; font-size: 9.5px; color: var(--muted); }
+  .livedot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 4px rgba(255,100,97,.1); animation: pulse 1.6s infinite; flex: none; }
+  .livebar select { max-width: 330px; min-width: 180px; background: #08111e; border: 1px solid #2e4768; color: var(--text); border-radius: 7px; padding: 8px 9px; font-size: 11px; }
+  .btn.big { padding: 10px 16px; font-size: 12px; letter-spacing: .3px; border-radius: 8px; }
+  .livebar-meta { margin-left: auto; font-size: 10px; color: #a9c4e6; white-space: nowrap; }
+  .capture-error {
+    position: absolute; inset: auto 12px 12px; z-index: 6; border: 1px solid rgba(255,100,97,.45);
+    background: rgba(30,8,12,.94); color: #ffc0bd; border-radius: 10px; padding: 10px 12px;
+    font-size: 11.5px; line-height: 1.4; display: flex; gap: 8px;
+  }
+  @media (max-width: 760px) { .livebar-meta { margin-left: 0; width: 100%; white-space: normal; } }
+  @media (max-width: 980px) { .watch { grid-template-columns: 1fr; } .viewer-card { max-width: 480px; margin: 0 auto; } }
+  .viewer-card {
+    background: #05080d; border: 1px solid var(--line); border-radius: 16px;
+    overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.38); position: relative;
+  }
+  .viewer-stage {
+    position: relative; width: 100%; aspect-ratio: 18 / 34; background: #05080d;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .viewer-stage.obs { aspect-ratio: 9 / 16; }
+  .viewer-stage canvas, .viewer-stage img { display: block; width: 100%; height: 100%; }
+  #arena { position: absolute; inset: 0; }
+  #obsFeed { object-fit: contain; background: #000; }
+  #obsOverlay { position: absolute; inset: 0; pointer-events: none; }
+  .stage-placeholder {
+    position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+    background: radial-gradient(circle at 50% 42%, rgba(77,146,255,.12), transparent 60%), #070b12;
+    padding: 24px;
+  }
+  .stage-placeholder h3 { margin: 12px 0 4px; font-size: 16px; }
+  .stage-placeholder p { margin: 0; color: var(--muted); font-size: 12px; max-width: 280px; }
+  .stage-placeholder .big { font-size: 34px; opacity: .85; }
+  .stage-hud { position: absolute; inset: 9px 10px auto; display: flex; justify-content: space-between; gap: 8px; pointer-events: none; }
+  .clock {
+    min-width: 72px; background: rgba(5,9,14,.84); border: 1px solid rgba(255,255,255,.14);
+    border-radius: 9px; padding: 4px 10px; text-align: center; backdrop-filter: blur(4px);
+  }
+  .clock small { display: block; font-size: 8px; letter-spacing: 1.1px; color: var(--muted); font-weight: 700; }
+  .clock b { font-size: 16px; letter-spacing: .5px; }
+  .pill {
+    background: rgba(5,9,14,.84); border: 1px solid rgba(255,255,255,.14); border-radius: 8px;
+    padding: 6px 9px; font-size: 9px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;
+    color: #c8d9f2; backdrop-filter: blur(4px);
+  }
+  .pill.alert { border-color: rgba(255,100,97,.45); color: #ffb1ae; }
+  .result {
+    position: absolute; inset: auto 12px 12px; text-align: center; padding: 13px 14px;
+    background: rgba(6,10,16,.93); border: 1px solid var(--line2); border-radius: 12px;
+    backdrop-filter: blur(10px); z-index: 4;
+  }
+  .result strong { display: block; font-size: 22px; letter-spacing: -.4px; }
+  .result span { color: var(--muted); font-size: 12px; }
+  .viewer-foot { border-top: 1px solid var(--line); padding: 9px 10px; display: flex; gap: 7px; flex-wrap: wrap; align-items: center; background: #0a101a; }
+  .viewer-foot .grow { flex: 1; }
+  .tiny-meta { color: var(--muted); font-size: 10.5px; }
+  #obsSourceLabel { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* controls */
+  .btn {
+    appearance: none; border: 1px solid var(--line2); background: var(--panel2); color: var(--text);
+    border-radius: 8px; padding: 7px 11px; cursor: pointer; font-weight: 700; font-size: 11.5px;
+    display: inline-flex; align-items: center; gap: 6px; transition: .12s;
+  }
+  .btn:hover:not(:disabled) { background: #1a2638; border-color: #3a506e; }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: .34; cursor: not-allowed; }
+  .btn.primary { background: linear-gradient(135deg, #2466cf, #3e7ef0); border-color: #4d8efc; }
+  .btn.purple { background: linear-gradient(135deg, #6534c9, #8b55f0); border-color: #9a6bfa; }
+  .btn.danger { background: #351518; border-color: #72252a; color: #ffaaa6; }
+  .btn.ghost { background: transparent; }
+  .btn.rec { border-color: #7a2740; color: #ff9bbb; }
+  .btn.recording { background: #a11f42; border-color: #e0426c; color: #fff; animation: pulse 1.6s infinite; }
+  .btn.sm { padding: 5px 8px; font-size: 10.5px; border-radius: 6px; }
+  .speeds { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; padding: 2px; background: #0c1320; }
+  .speed-btn { border: 0; background: transparent; color: var(--muted); padding: 4px 8px; border-radius: 5px; cursor: pointer; font-weight: 700; font-size: 10.5px; }
+  .speed-btn.active { background: #243652; color: #fff; }
+  .toolbar-right { display: flex; gap: 6px; align-items: center; }
+
+  /* rail */
+  .rail { display: grid; gap: 12px; }
+  .card { background: linear-gradient(180deg, rgba(17,26,41,.9), rgba(13,20,33,.92)); border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+  .card-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
+  .card-h h2 { margin: 0; font-size: 10.5px; letter-spacing: 1.2px; text-transform: uppercase; color: #9eb1cc; }
+  .card-h em { font-style: normal; font-size: 10.5px; color: var(--muted); }
+  .card-b { padding: 12px 13px; }
+  .card-b.flush { padding: 0; }
+
+  /* scoreboard */
+  .score { display: grid; grid-template-columns: 1fr 44px 1fr; align-items: center; gap: 6px; }
+  .side { min-width: 0; }
+  .side.top { text-align: right; }
+  .side .name { font-size: 11px; font-weight: 800; letter-spacing: .7px; text-transform: uppercase; }
+  .side.blue .name { color: var(--blue2); } .side.red .name { color: #ffa5a2; }
+  .side .who { font-size: 10px; color: var(--muted); margin-top: 1px; }
+  .crowns { display: flex; gap: 3px; margin-top: 6px; }
+  .side.top .crowns { justify-content: flex-end; }
+  .crown { font-size: 15px; color: #39465b; line-height: 1; }
+  .crown.on { color: var(--gold); text-shadow: 0 0 10px rgba(246,200,92,.5); }
+  .versus { text-align: center; color: var(--dim); font-size: 10px; font-weight: 800; letter-spacing: 1px; }
+  .tower-dots { display: flex; gap: 4px; margin-top: 7px; }
+  .side.top .tower-dots { justify-content: flex-end; }
+  .tdot { width: 20px; height: 4px; border-radius: 2px; background: #2a3548; overflow: hidden; }
+  .tdot i { display: block; height: 100%; background: var(--blue); }
+  .side.red .tdot i { background: var(--red); }
+  .tdot.unk { background: repeating-linear-gradient(90deg,#3b4658 0 3px,transparent 3px 5px); }
+
+  .elixir-row { display: flex; align-items: center; gap: 9px; margin-top: 12px; }
+  .elixir-row .lab { font-size: 9.5px; letter-spacing: .8px; color: var(--muted); font-weight: 800; width: 42px; }
+  .elixir { flex: 1; height: 9px; border-radius: 99px; background: #1b2434; overflow: hidden; border: 1px solid #263246; }
+  .elixir i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #8837ee, #e05fff); box-shadow: 0 0 12px rgba(219,87,255,.5); transition: width .25s; }
+  .elixir-row b { width: 34px; text-align: right; font-size: 13px; }
+  .hand { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 8px; }
+  .hand .c {
+    background: linear-gradient(160deg, #1b2638, #111927); border: 1px solid #2b3b54;
+    border-radius: 7px; padding: 5px 6px; min-width: 0; position: relative;
+  }
+  .hand .c b { display: block; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+  .hand .c span { font-size: 9px; color: var(--purple); font-weight: 800; }
+  .hand .c.unknown { border-style: dashed; opacity: .6; }
+
+  /* action */
+  .action-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .action-line .what { font-size: 19px; font-weight: 800; letter-spacing: -.3px; }
+  .action-line .where { font-size: 11.5px; color: var(--muted); }
+  .badge { display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 5px; font-size: 9px; font-weight: 800; letter-spacing: .7px; text-transform: uppercase; border: 1px solid; }
+  .badge.ok { color: #8effc0; background: rgba(60,221,160,.1); border-color: rgba(60,221,160,.3); }
+  .badge.no { color: #ffaeab; background: rgba(255,100,97,.1); border-color: rgba(255,100,97,.3); }
+  .badge.wait { color: #bccbde; background: rgba(140,160,190,.1); border-color: rgba(140,160,190,.25); }
+  .badge.shadow { color: #d6c1ff; background: rgba(164,118,255,.12); border-color: rgba(164,118,255,.35); }
+  .action-sub { display: flex; gap: 13px; flex-wrap: wrap; margin-top: 7px; color: var(--muted); font-size: 10.5px; }
+  .action-sub b { color: #dce8f8; }
+  .reason { margin-top: 6px; font-size: 10.5px; color: #ffb5b2; }
+
+  .policy { display: grid; gap: 4px; }
+  .policy-row { display: grid; grid-template-columns: minmax(64px, 92px) 26px 1fr 44px; gap: 7px; align-items: center; padding: 4px 5px; border-radius: 6px; }
+  .policy-row.chosen { background: rgba(77,146,255,.09); }
+  .policy-row .nm { font-size: 10.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .policy-row .cost { font-size: 10px; color: var(--purple); font-weight: 800; }
+  .policy-row .pc { text-align: right; font-size: 10px; color: #c8d8ed; }
+  .bar { height: 5px; background: #1c2636; border-radius: 99px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #2b6fd0, #76b3ff); border-radius: 99px; }
+  .policy-row.wait .bar i { background: linear-gradient(90deg, #546174, #8290a3); }
+
+  /* commentary */
+  .commentary { display: grid; gap: 0; max-height: 228px; overflow: auto; }
+  .comment { display: grid; grid-template-columns: 44px 1fr; gap: 7px; padding: 7px 13px; border-bottom: 1px solid rgba(30,44,66,.55); font-size: 11px; }
+  .comment:last-child { border-bottom: 0; }
+  .comment time { color: var(--dim); font-size: 9.5px; padding-top: 1px; }
+  .comment .k { display: inline-block; font-size: 8px; letter-spacing: .6px; text-transform: uppercase; padding: 1px 4px; border-radius: 3px; margin-right: 5px; border: 1px solid var(--line2); color: var(--muted); }
+  .comment .k.observed { color: #8fe3ff; border-color: rgba(80,190,240,.3); }
+  .comment .k.policy { color: #d1baff; border-color: rgba(164,118,255,.32); }
+  .comment .k.system { color: #a9b8cd; }
+  .comment .k.unknown { color: #ffd08c; border-color: rgba(255,200,100,.3); }
+  .empty { color: var(--muted); font-size: 11px; padding: 13px; }
+
+  /* grids and analytics */
+  .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+  @media (max-width: 780px) { .metrics { grid-template-columns: repeat(2, 1fr); } }
+  .metric { background: linear-gradient(180deg, rgba(17,26,41,.95), rgba(12,19,31,.95)); border: 1px solid var(--line); border-radius: 11px; padding: 12px 13px; }
+  .metric b { display: block; font-size: 24px; line-height: 1.1; letter-spacing: -.4px; }
+  .metric span { display: block; margin-top: 3px; font-size: 9.5px; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); }
+  .metric.good b { color: var(--green); } .metric.bad b { color: var(--red); }
+  .metric.blue b { color: var(--blue2); } .metric.purple b { color: #c2a4ff; }
+  .cols { display: grid; grid-template-columns: 1.15fr .85fr; gap: 14px; align-items: start; }
+  @media (max-width: 980px) { .cols { grid-template-columns: 1fr; } }
+  .kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; }
+  .kv dt { color: var(--muted); font-size: 9.5px; letter-spacing: .7px; text-transform: uppercase; }
+  .kv dd { margin: 2px 0 0; font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+  .section-note { color: var(--muted); font-size: 11px; margin: 0; }
+  .list { display: grid; }
+  .row { display: grid; grid-template-columns: 58px 1fr 84px 54px; gap: 8px; align-items: center; padding: 7px 12px; border-bottom: 1px solid rgba(30,44,66,.5); font-size: 11px; }
+  .row:last-child { border-bottom: 0; }
+  .row .t { color: var(--dim); font-size: 9.5px; }
+  .row .s { color: var(--muted); font-size: 9.5px; text-align: right; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th { text-align: left; padding: 8px 12px; color: var(--muted); font-size: 9px; letter-spacing: .8px; text-transform: uppercase; border-bottom: 1px solid var(--line); font-weight: 700; }
+  td { padding: 8px 12px; border-bottom: 1px solid rgba(30,44,66,.5); }
+  tr:last-child td { border-bottom: 0; }
+
+  /* vision lab */
+  .lab { display: grid; grid-template-columns: minmax(360px, 560px) minmax(320px, 1fr); gap: 14px; align-items: start; }
+  @media (max-width: 1060px) { .lab { grid-template-columns: 1fr; } }
+  .lab-stage { position: relative; background: #000; border-radius: 11px; overflow: hidden; aspect-ratio: 9/16; max-height: 660px; margin: auto; width: 100%; }
+  .lab-stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .lab-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tg { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: #0d1522; border-radius: 6px; padding: 4px 7px; font-size: 10px; color: var(--muted); cursor: pointer; }
+  .tg input { accent-color: var(--blue); width: 12px; height: 12px; }
+  .tg.on { color: #dfeaff; border-color: var(--line2); }
+  .checks { display: grid; gap: 5px; }
+  .check { display: flex; gap: 7px; align-items: flex-start; font-size: 10.5px; padding: 6px 8px; border-radius: 6px; background: #0b1320; border: 1px solid #172338; }
+  .check i { font-style: normal; font-size: 11px; line-height: 1.4; }
+  .check.ok i { color: var(--green); } .check.no i { color: var(--gold); }
+  .check b { font-weight: 600; }
+  .check span { color: var(--muted); }
+  .warn { border: 1px solid rgba(246,200,92,.25); background: rgba(246,200,92,.05); color: #f6dda2; border-radius: 8px; padding: 8px 10px; font-size: 10.5px; }
+  .flags { display: flex; flex-wrap: wrap; gap: 5px; }
+  .flag { font-size: 9px; border: 1px solid rgba(246,200,92,.3); color: #ffd98e; border-radius: 4px; padding: 2px 5px; }
+  .entity { display: grid; grid-template-columns: 10px 1fr 46px 52px 40px; gap: 6px; align-items: center; padding: 5px 12px; border-bottom: 1px solid rgba(30,44,66,.45); font-size: 10.5px; }
+  .entity:last-child { border-bottom: 0; }
+  .swatch { width: 7px; height: 7px; border-radius: 50%; background: var(--blue); }
+  .swatch.red { background: var(--red); }
+  .entity .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .entity .cf { color: var(--muted); text-align: right; font-size: 9.5px; }
+  .entity .tid { color: var(--dim); text-align: right; font-size: 9px; }
+
+  /* AI execution control */
+  .ai-card { border-color: rgba(242,201,76,.25); }
+  .ai-message { font-size: 11px; color: #b7cbe2; line-height: 1.45; margin-bottom: 9px; }
+  .ai-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .ai-buttons .btn { padding: 7px 10px; font-size: 10.5px; }
+  .ai-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 7px 0; font-size: 10px; color: var(--muted); }
+  .ai-row label { display: flex; align-items: center; gap: 5px; }
+  .ai-row select { width: 66px; background: #08111e; border: 1px solid #2e4768; color: var(--text); border-radius: 6px; padding: 4px; }
+  .ai-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 12px; margin: 8px 0; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .ai-metric { display: flex; justify-content: space-between; gap: 8px; font-size: 9.5px; color: var(--muted); }
+  .ai-metric b { color: #dcecff; font-family: var(--mono); font-weight: 500; text-align: right; }
+  .ai-log { max-height: 110px; overflow: auto; font-family: var(--mono); font-size: 9px; color: #8fa9c2; line-height: 1.55; }
+  .ai-log div { border-bottom: 1px solid rgba(36,54,79,.4); padding: 2px 0; }
+  .ai-badge { font-size: 8px; border: 1px solid #2e4768; border-radius: 4px; padding: 2px 5px; color: var(--muted); }
+  .ai-badge.live { color: var(--green); border-color: rgba(84,214,154,.45); }
+  .ai-badge.dry { color: var(--gold); border-color: rgba(242,201,76,.4); }
+
+  /* settings */
+  .settings-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 14px; align-items: start; margin-top: 16px; }
+  @media (max-width: 960px) { .settings-grid { grid-template-columns: 1fr; } }
+  .form { display: grid; gap: 11px; }
+  .field label { display: block; color: var(--muted); font-size: 9.5px; letter-spacing: .8px; text-transform: uppercase; margin-bottom: 4px; font-weight: 700; }
+  .field select, .field input[type="text"], .field input[type="number"] {
+    width: 100%; background: #0a111c; border: 1px solid var(--line2); color: var(--text);
+    border-radius: 7px; padding: 7px 9px; font-size: 11.5px; outline: none;
+  }
+  .field select:focus, .field input:focus { border-color: var(--blue); }
+  .field .hint { color: var(--dim); font-size: 9.5px; margin-top: 3px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: #0a111c; font-size: 11px; }
+  .switch input { accent-color: var(--blue); }
+  .notice { border: 1px solid rgba(255,100,97,.28); background: rgba(255,100,97,.055); border-radius: 9px; padding: 11px 12px; }
+  .notice b { color: #ffb3b0; display: block; font-size: 11.5px; margin-bottom: 3px; }
+  .notice p { margin: 0; color: #d5a8a6; font-size: 10.5px; }
+  .auth-box { border: 1px dashed #4a3a52; background: #0d0d15; border-radius: 9px; padding: 12px; display: flex; gap: 10px; align-items: center; }
+  .auth-box .lock { font-size: 20px; opacity: .7; }
+  .auth-box b { display: block; font-size: 11.5px; color: #d8c7e4; }
+  .auth-box span { font-size: 10px; color: #9887a6; }
+
+  /* recordings */
+  .record-list { display: grid; gap: 12px; margin-top: 14px; }
+  .recording { display: grid; grid-template-columns: 230px 1fr; gap: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 11px; overflow: hidden; }
+  @media (max-width: 700px) { .recording { grid-template-columns: 1fr; } }
+  .recording video { width: 100%; height: 100%; min-height: 150px; background: #000; object-fit: contain; }
+  .rec-body { padding: 11px 13px; }
+  .rec-body h3 { margin: 0 0 2px; font-size: 13px; }
+  .rec-meta { color: var(--muted); font-size: 10px; margin-bottom: 8px; }
+  .rec-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .seek { width: 100%; accent-color: var(--blue); margin: 8px 0 2px; }
+  .event-list { max-height: 110px; overflow: auto; margin-top: 7px; display: grid; gap: 2px; }
+  .event { display: flex; gap: 7px; font-size: 10px; color: var(--muted); }
+  .event time { color: var(--dim); min-width: 36px; }
+  .drop { border: 1px dashed var(--line2); border-radius: 9px; padding: 18px; text-align: center; color: var(--muted); font-size: 11px; }
+
+  /* toast */
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; z-index: 50;
+    background: #101a2a; border: 1px solid var(--line2); color: var(--text); padding: 9px 14px; border-radius: 8px; font-size: 12px;
+    box-shadow: 0 14px 40px rgba(0,0,0,.5); transition: .2s; max-width: min(560px, 90vw); }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* theater / fullscreen */
+  body.theater .topbar, body.theater .tabs, body.theater .modes, body.theater .rail { display: none !important; }
+  body.theater .watch { grid-template-columns: minmax(300px, 1fr); max-width: 620px; margin: 12px auto; }
+  body.theater .viewer-card { box-shadow: 0 0 80px rgba(70,120,255,.12); }
+  .viewer-card:fullscreen { border-radius: 0; display: flex; flex-direction: column; justify-content: center; background: #020407; }
+  .viewer-card:fullscreen .viewer-stage { height: 100%; aspect-ratio: auto; }
+  .viewer-card:fullscreen .viewer-foot { position: absolute; bottom: 0; left: 0; right: 0; background: rgba(5,9,14,.85); }
+  #recordCanvas { position: fixed; left: -10000px; top: 0; width: 720px; height: 1280px; pointer-events: none; }
+
+  @media (max-width: 640px) {
+    .shell { padding: 12px 12px 28px; }
+    .brand h1 { font-size: 17px; } .brand p { display: none; }
+    .modes { grid-template-columns: 1fr; }
+    .watch { gap: 12px; }
+    .viewer-foot .btn { padding: 6px 8px; font-size: 10.5px; }
+    .metrics { gap: 7px; }
+    .metric b { font-size: 20px; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="mark">EM</div>
+      <div>
+        <h1>ELIXIRMIND <span>LIVE</span></h1>
+        <p>Neural Clash Royale spectator · simulator + read-only vision</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <div class="chip"><span id="connDot" class="dot"></span><strong id="connText">Connecting…</strong></div>
+      <div class="chip epoch"><span id="ckptChip">epoch 250</span></div>
+      <div class="chip"><span id="modeChip">SIMULATOR</span></div>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Application sections">
+    <button class="tab active" data-tab="watch" role="tab" aria-selected="true"><span class="n">01</span>WATCH LIVE</button>
+    <button class="tab" data-tab="analytics" role="tab" aria-selected="false"><span class="n">02</span>AI ANALYTICS</button>
+    <button class="tab" data-tab="vision" role="tab" aria-selected="false"><span class="n">03</span>VISION LAB</button>
+    <button class="tab" data-tab="replays" role="tab" aria-selected="false"><span class="n">04</span>MATCH REPLAYS</button>
+    <button class="tab" data-tab="settings" role="tab" aria-selected="false"><span class="n">05</span>SETTINGS</button>
+  </nav>
+
+  <!-- ================= WATCH ================= -->
+  <section class="panel active" id="panel-watch" role="tabpanel">
+    <div class="modes">
+      <button class="mode active" id="modeSim" data-mode="simulator">
+        <span class="ico">◈</span>
+        <span><b>Live Simulator</b><span>Epoch-250 policy plays the local engine</span></span>
+      </button>
+      <button class="mode" id="modeObs" data-mode="observation">
+        <span class="ico">▣</span>
+        <span><b>Real Game Observation</b><span>Actual game video, CV overlay, shadow AI</span></span>
+      </button>
+      <button class="mode" id="modeAuth" data-mode="authorized" disabled title="Authorized external execution unavailable">
+        <span class="ico">⌾</span>
+        <span><b>Authorized Execution</b><span>Interface unavailable · disabled</span></span>
+      </button>
+    </div>
+
+    <section class="livebar" id="livebar">
+      <div class="livebar-title">
+        <span class="livedot"></span>
+        <div><b>LIVE GAME VIDEO</b><span>Windows Graphics Capture · read-only · dashboard is never captured</span></div>
+      </div>
+      <select id="quickWindowSelect" aria-label="Clash Royale game window"><option value="">Scanning game windows…</option></select>
+      <button class="btn purple big" id="quickConnectBtn">● CONNECT REAL GAME</button>
+      <button class="btn" id="quickStopBtn" disabled>Disconnect</button>
+      <button class="btn ghost" id="quickFullscreenBtn" title="Fullscreen game view">⛶ Fullscreen</button>
+      <div class="livebar-meta" id="quickMeta">No capture</div>
+    </section>
+
+    <div class="watch">
+      <div class="viewer-card" id="viewerCard">
+        <div class="viewer-stage" id="viewerStage">
+          <canvas id="arena" width="432" height="816" aria-label="Simulated battlefield"></canvas>
+          <img id="obsFeed" class="hidden" alt="Live Clash Royale game feed">
+          <canvas id="obsOverlay" class="hidden"></canvas>
+          <div class="stage-placeholder" id="stagePlaceholder">
+            <div>
+              <div class="big">◈</div>
+              <h3>Ready to watch</h3>
+              <p>Start the neural simulator, or connect the real game read-only.</p>
+            </div>
+          </div>
+          <div class="stage-hud">
+            <div class="clock"><small>TIME</small><b id="clock" class="mono">3:00</b></div>
+            <div class="pill" id="stagePill">SIMULATOR · IDLE</div>
+          </div>
+          <div id="captureError" class="capture-error hidden"></div>
+          <div id="resultBanner" class="result hidden">
+            <strong id="resultTitle">Match finished</strong>
+            <span id="resultSub"></span>
+          </div>
+        </div>
+        <div class="viewer-foot">
+          <div id="simControls" class="toolbar-right">
+            <button class="btn primary" id="startBtn">▶ Start AI</button>
+            <button class="btn" id="pauseBtn" disabled>❚❚</button>
+            <button class="btn" id="resumeBtn" disabled>▶</button>
+            <button class="btn" id="stopBtn" disabled>■</button>
+            <button class="btn" id="restartBtn" disabled>↺</button>
+            <div class="speeds"><button class="speed-btn active" data-speed="1">1×</button><button class="speed-btn" data-speed="2">2×</button><button class="speed-btn" data-speed="4">4×</button></div>
+          </div>
+          <div id="obsControls" class="toolbar-right hidden">
+            <button class="btn purple" id="visionStartBtn">▣ Connect</button>
+            <button class="btn" id="visionStopBtn" disabled>■ Stop</button>
+            <span class="tiny-meta" id="obsSourceLabel">No source</span>
+          </div>
+          <span class="grow"></span>
+          <button class="btn rec" id="recordBtn">● Record</button>
+          <button class="btn danger" id="emergencyBtn" disabled>Emergency</button>
+          <button class="btn ghost" id="theaterBtn" title="Theater mode">▭</button>
+          <button class="btn ghost" id="fullscreenBtn" title="Fullscreen">⛶</button>
+        </div>
+      </div>
+
+      <div class="rail">
+        <section class="card">
+          <div class="card-h"><h2>Match scoreboard</h2><em id="scoreMeta">Simulator</em></div>
+          <div class="card-b">
+            <div class="score">
+              <div class="side blue" id="sideBlue">
+                <div class="name" id="blueName">ELIXIRMIND</div>
+                <div class="who" id="blueWho">trained agent</div>
+                <div class="crowns" id="blueCrowns"><span class="crown">♛</span><span class="crown">♛</span><span class="crown">♛</span></div>
+                <div class="tower-dots" id="blueDots"></div>
+              </div>
+              <div class="versus">VS</div>
+              <div class="side red top" id="sideRed">
+                <div class="name" id="redName">CIPHER</div>
+                <div class="who" id="redWho">heuristic opponent</div>
+                <div class="crowns" id="redCrowns"><span class="crown">♛</span><span class="crown">♛</span><span class="crown">♛</span></div>
+                <div class="tower-dots" id="redDots"></div>
+              </div>
+            </div>
+            <div class="elixir-row"><span class="lab">ELIXIR</span><div class="elixir"><i id="elixirBar"></i></div><b id="elixirVal" class="mono">0.0</b></div>
+            <div class="hand" id="handRow"></div>
+            <p class="section-note" id="battleNote" style="margin-top:9px"></p>
+          </div>
+        </section>
+
+        <section class="card ai-card">
+          <div class="card-h"><h2>AI control</h2><em id="aiStatusChip">IDLE</em></div>
+          <div class="card-b">
+            <div class="ai-message" id="aiMessage">Observation is read-only. GUI execution is limited to the local simulator test surface.</div>
+            <div class="ai-buttons">
+              <button class="btn" id="aiAnalysisBtn">Start analysis</button>
+              <button class="btn purple" id="aiAutoBtn">Start autonomous AI</button>
+              <button class="btn" id="aiPauseBtn" disabled>Pause</button>
+              <button class="btn" id="aiResumeBtn" disabled>Resume</button>
+              <button class="btn" id="aiStopBtn" disabled>Stop</button>
+              <button class="btn danger" id="aiEmergencyBtn">Emergency stop</button>
+            </div>
+            <div class="ai-row">
+              <label><input type="checkbox" id="aiDryRun" checked> Dry run</label>
+              <label>Speed <select id="aiSpeed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8" selected>8×</option></select></label>
+              <button class="btn ghost" id="aiCalibrateBtn">Calibrate</button>
+              <button class="btn ghost" id="aiPreviewBtn">Preview</button>
+              <button class="btn ghost" id="aiSurfaceBtn">Test surface</button>
+              <span class="ai-badge dry" id="aiModeBadge">DRY RUN</span>
+            </div>
+            <div class="ai-metrics">
+              <div class="ai-metric"><span>Decision</span><b id="aiDecision">—</b></div>
+              <div class="ai-metric"><span>Target</span><b id="aiTarget">—</b></div>
+              <div class="ai-metric"><span>Probability</span><b id="aiProb">—</b></div>
+              <div class="ai-metric"><span>Elixir</span><b id="aiElixir">—</b></div>
+              <div class="ai-metric"><span>Entities</span><b id="aiEntities">—</b></div>
+              <div class="ai-metric"><span>Observation age</span><b id="aiAge">—</b></div>
+              <div class="ai-metric"><span>Vision latency</span><b id="aiVisionMs">—</b></div>
+              <div class="ai-metric"><span>Neural latency</span><b id="aiNeuralMs">—</b></div>
+              <div class="ai-metric"><span>Execution latency</span><b id="aiExecMs">—</b></div>
+              <div class="ai-metric"><span>End-to-end</span><b id="aiTotalMs">—</b></div>
+              <div class="ai-metric"><span>Decisions</span><b id="aiDecisions">0</b></div>
+              <div class="ai-metric"><span>Successful actions</span><b id="aiSuccess">0</b></div>
+              <div class="ai-metric"><span>Rejected actions</span><b id="aiRejected">0</b></div>
+              <div class="ai-metric"><span>Wait decisions</span><b id="aiWaits">0</b></div>
+              <div class="ai-metric" style="grid-column:1/-1"><span>Last execution result</span><b id="aiLastResult">—</b></div>
+            </div>
+            <div class="ai-log" id="aiLog"><div>No execution actions yet.</div></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-h"><h2>Current decision</h2><em id="decisionTick"></em></div>
+          <div class="card-b">
+            <div class="action-line">
+              <span class="what" id="decisionCard">Waiting</span>
+              <span class="where" id="decisionTarget"></span>
+              <span class="badge wait" id="decisionBadge">IDLE</span>
+            </div>
+            <div class="action-sub">
+              <span>Value <b id="decisionValue" class="mono">—</b></span>
+              <span>Latency <b id="decisionMs" class="mono">—</b></span>
+              <span>Slot <b id="decisionSlot" class="mono">—</b></span>
+              <span id="decisionConfWrap">Confidence <b id="decisionConf" class="mono">—</b></span>
+            </div>
+            <div id="decisionReason" class="reason hidden"></div>
+            <div class="policy" id="watchPolicy" style="margin-top:9px"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-h"><h2>Commentary</h2><em id="commentaryMeta">verified events</em></div>
+          <div class="commentary" id="commentaryList"><p class="empty">Commentary appears from observed events and policy outputs.</p></div>
+        </section>
+
+        <section class="card">
+          <div class="card-h"><h2>Session</h2><em id="sessionMeta">local</em></div>
+          <div class="card-b">
+            <dl class="kv">
+              <div><dt>Checkpoint</dt><dd id="sessionCkpt">epoch_250.pt</dd></div>
+              <div><dt>Device</dt><dd id="sessionDevice">cpu</dd></div>
+              <div><dt>Capture</dt><dd id="sessionCapture">—</dd></div>
+              <div><dt>Detection</dt><dd id="sessionDetect">—</dd></div>
+            </dl>
+            <p class="section-note" id="sessionNote" style="margin-top:9px"></p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ANALYTICS ================= -->
+  <section class="panel" id="panel-analytics" role="tabpanel">
+    <div class="metrics">
+      <div class="metric blue"><b id="aDecisions">0</b><span>Decisions</span></div>
+      <div class="metric good"><b id="aAccepted">0</b><span>Accepted deployments</span></div>
+      <div class="metric bad"><b id="aRejected">0</b><span>Rejected deployments</span></div>
+      <div class="metric"><b id="aLatency">—</b><span>Median inference ms</span></div>
+    </div>
+    <div class="cols">
+      <div class="rail">
+        <section class="card">
+          <div class="card-h"><h2>Policy distribution</h2><em id="analyticsPolicyMeta"></em></div>
+          <div class="card-b"><div class="policy" id="analyticsPolicy"><p class="empty">No decision yet.</p></div></div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Decision history</h2><em id="historyMeta">latest first</em></div>
+          <div class="card-b flush"><div id="decisionHistory"><p class="empty">No decisions recorded.</p></div></div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Observation diagnostics</h2><em id="obsDiagMeta"></em></div>
+          <div class="card-b">
+            <dl class="kv">
+              <div><dt>Observation size</dt><dd id="obsSize" class="mono">—</dd></div>
+              <div><dt>Non-zero features</dt><dd id="obsNonzero" class="mono">—</dd></div>
+              <div><dt>Spatial non-zero</dt><dd id="obsSpatial" class="mono">—</dd></div>
+              <div><dt>OOD fraction</dt><dd id="obsOod" class="mono">—</dd></div>
+              <div><dt>Hand slots read</dt><dd id="obsHand" class="mono">—</dd></div>
+              <div><dt>Tower HP measured</dt><dd id="obsTowers" class="mono">—</dd></div>
+            </dl>
+            <div id="obsFlags" class="flags" style="margin-top:9px"></div>
+          </div>
+        </section>
+      </div>
+      <div class="rail">
+        <section class="card">
+          <div class="card-h"><h2>Loaded neural agent</h2><em id="modelEpoch"></em></div>
+          <div class="card-b">
+            <dl class="kv">
+              <div><dt>Checkpoint</dt><dd id="modelCheckpoint">—</dd></div>
+              <div><dt>Architecture</dt><dd>CNN + LSTM + PPO</dd></div>
+              <div><dt>Parameters</dt><dd id="modelParams" class="mono">—</dd></div>
+              <div><dt>Observation</dt><dd id="modelObs" class="mono">—</dd></div>
+              <div><dt>Episodes</dt><dd id="modelEpisodes" class="mono">—</dd></div>
+              <div><dt>Device</dt><dd id="modelDevice">cpu</dd></div>
+            </dl>
+            <p class="section-note" id="modelNote" style="margin-top:9px"></p>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Decision path</h2><em>verified</em></div>
+          <div class="card-b">
+            <p class="section-note">Simulator: <b>policy_head → greedy_from_logits → engine step</b>. Observation mode runs the same path as a shadow decision and never sends input.</p>
+            <div class="metrics" style="grid-template-columns:repeat(2,1fr);margin:11px 0 0">
+              <div class="metric"><b id="aCaptureFps">—</b><span>Capture FPS</span></div>
+              <div class="metric"><b id="aDetectMs">—</b><span>Detection ms</span></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= VISION LAB ================= -->
+  <section class="panel" id="panel-vision" role="tabpanel">
+    <div class="modes" style="grid-template-columns:1fr;margin-top:12px">
+      <div class="card"><div class="card-b" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="badge shadow">READ-ONLY</span>
+        <span class="tiny-meta">Actual pixels from the selected game window or recorded battle. No keyboard, mouse or touch input is produced.</span>
+        <span class="grow" style="flex:1"></span>
+        <div class="toggles">
+          <label class="tg on"><input type="checkbox" id="ovBoxes" checked>Boxes</label>
+          <label class="tg on"><input type="checkbox" id="ovNames" checked>Names</label>
+          <label class="tg on"><input type="checkbox" id="ovConf" checked>Confidence</label>
+          <label class="tg"><input type="checkbox" id="ovGrid">Grid</label>
+        </div>
+      </div></div>
+    </div>
+    <div class="lab">
+      <div class="card">
+        <div class="lab-stage">
+          <img id="labFeed" alt="Vision lab game frame">
+          <canvas id="labOverlay"></canvas>
+        </div>
+        <div class="card-h" style="border-bottom:0;border-top:1px solid var(--line)">
+          <span class="tiny-meta" id="labSource">No capture source</span>
+          <span class="tiny-meta" id="labFrameMeta"></span>
+        </div>
+      </div>
+      <div class="rail">
+        <section class="card">
+          <div class="card-h"><h2>Vision pipeline</h2><em id="labStatus">idle</em></div>
+          <div class="card-b">
+            <div class="metrics" style="grid-template-columns:repeat(2,1fr);margin:0 0 10px">
+              <div class="metric"><b id="labFps">—</b><span>Capture FPS</span></div>
+              <div class="metric"><b id="labDetectFps">—</b><span>Detection FPS</span></div>
+              <div class="metric"><b id="labDetectMs">—</b><span>Detector ms</span></div>
+              <div class="metric"><b id="labAge">—</b><span>Frame age ms</span></div>
+            </div>
+            <dl class="kv">
+              <div><dt>Screen state</dt><dd id="labScreen">—</dd></div>
+              <div><dt>Backend</dt><dd id="labBackend">PBatch tiles</dd></div>
+              <div><dt>Entities</dt><dd id="labCount">0</dd></div>
+              <div><dt>Resolution</dt><dd id="labRes">—</dd></div>
+              <div><dt>Elixir</dt><dd id="labElixir">—</dd></div>
+              <div><dt>Timer</dt><dd id="labTimer">—</dd></div>
+            </dl>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Reconstructed state</h2><em>estimated</em></div>
+          <div class="card-b">
+            <dl class="kv">
+              <div><dt>Hand</dt><dd id="labHand">—</dd></div>
+              <div><dt>Towers measured</dt><dd id="labTowerCoverage">—</dd></div>
+              <div><dt>Unsupported</dt><dd id="labUnsupported">—</dd></div>
+              <div><dt>Calibration</dt><dd>18 × 34 engine tiles</dd></div>
+            </dl>
+            <div id="labTowers" class="list" style="margin-top:9px"></div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Observed entities</h2><em id="entityMeta"></em></div>
+          <div class="card-b flush"><div id="entityList"><p class="empty">No entities detected on this board.</p></div></div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Observation checks</h2><em id="checkMeta"></em></div>
+          <div class="card-b">
+            <div class="checks" id="checkList"><p class="empty">No validated observation yet.</p></div>
+            <div id="visionWarnings" style="margin-top:8px"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= REPLAYS ================= -->
+  <section class="panel" id="panel-replays" role="tabpanel">
+    <div class="cols" style="margin-top:16px">
+      <div class="card">
+        <div class="card-h"><h2>This session's recordings</h2><em>WebM · local only</em></div>
+        <div class="card-b">
+          <p class="section-note">Recordings are captured from the viewer canvas with MediaRecorder. They are kept in this browser tab and can be downloaded; nothing is uploaded.</p>
+          <div class="rec-actions">
+            <button class="btn rec" id="recordBtn2">● Start recording</button>
+            <span class="tiny-meta" id="recordingDuration"></span>
+          </div>
+        </div>
+        <div class="recording-list" id="recordingList" style="padding:0 12px 12px"><div class="drop">No browser recording yet. Press Record while watching.</div></div>
+      </div>
+      <div class="rail">
+        <section class="card">
+          <div class="card-h"><h2>Recorded battles on disk</h2><em id="diskCount"></em></div>
+          <div class="card-b flush"><div id="diskRecordings"><p class="empty">Scanning…</p></div></div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Simulator match log</h2><em>local</em></div>
+          <div class="card-b flush"><div id="matchLog"><p class="empty">No completed simulator matches yet.</p></div></div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SETTINGS ================= -->
+  <section class="panel" id="panel-settings" role="tabpanel">
+    <div class="settings-grid">
+      <section class="card">
+        <div class="card-h"><h2>Capture &amp; analysis</h2><em>read-only</em></div>
+        <div class="card-b">
+          <div class="form">
+            <div class="field">
+              <label for="sourceKind">Capture source</label>
+              <select id="sourceKind"><option value="window">Live game window</option><option value="recording">Recorded battle</option></select>
+            </div>
+            <div id="windowField" class="field">
+              <label for="windowSelect">Game window</label>
+              <select id="windowSelect"><option value="">Scanning windows…</option></select>
+              <div class="hint">Only Clash Royale / emulator windows are listed. The window must be rendering, not minimized.</div>
+            </div>
+            <div id="recordingField" class="field hidden">
+              <label for="recordingSelect">Recorded battle</label>
+              <select id="recordingSelect"><option value="">Scanning recordings…</option></select>
+              <div class="hint">Directories written by the existing recorder, with a manifest and real capture timestamps.</div>
+            </div>
+            <div class="two">
+              <div class="field">
+                <label for="detectorSelect">Detector backend</label>
+                <select id="detectorSelect"><option value="pbatch">PBatch tile ONNX</option><option value="original">Vendored box detector</option><option value="auto">Auto / fallback</option></select>
+              </div>
+              <div class="field">
+                <label for="detectionFps">Detection rate</label>
+                <select id="detectionFps"><option value="1">1 / s</option><option value="2" selected>2 / s</option><option value="3">3 / s</option><option value="4">4 / s</option></select>
+              </div>
+            </div>
+            <div class="two">
+              <div class="field"><label for="videoFps">Video stream rate</label><select id="videoFps"><option value="12">12 fps</option><option value="15">15 fps</option><option value="30" selected>30 fps (target)</option></select></div>
+              <div class="field"><label for="videoWidth">Stream width</label><select id="videoWidth"><option value="0" selected>Native game width</option><option value="540">540 px</option><option value="720">720 px</option></select></div>
+            </div>
+            <div class="two">
+              <div class="field"><label for="playbackSpeed">Replay speed</label><select id="playbackSpeed"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option></select></div>
+              <div class="field"><label for="recordBitrate">Recording bitrate</label><select id="recordBitrate"><option value="2500000">2.5 Mbps</option><option value="5000000" selected>5 Mbps</option><option value="8000000">8 Mbps</option></select></div>
+            </div>
+            <label class="switch"><span>Loop recorded battles</span><input type="checkbox" id="loopReplay"></label>
+            <label class="switch"><span>Enable live commentary</span><input type="checkbox" id="commentaryToggle" checked></label>
+            <label class="switch"><span>Speak commentary (local TTS)</span><input type="checkbox" id="ttsToggle"></label>
+            <div class="rec-actions">
+              <button class="btn" id="refreshSourcesBtn">↻ Refresh sources</button>
+              <button class="btn" id="saveSettingsBtn">Save settings</button>
+              <button class="btn primary" id="saveConnectBtn">Save &amp; Connect</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="rail">
+        <section class="card">
+          <div class="card-h"><h2>Execution safety</h2><em>enforced</em></div>
+          <div class="card-b">
+            <div class="auth-box">
+              <span class="lock">🔒</span>
+              <div><b>Autonomous external execution unavailable — authorized testing interface required.</b>
+              <span>External game input is disabled by default and no actuator is connected in this build.</span></div>
+            </div>
+            <p class="section-note" style="margin-top:10px">Observation mode displays pixels and runs neural inference in shadow mode. It never sends keyboard, mouse, touchscreen or network actions to the official game. Friendly battles and Training Camp are not treated as authorization.</p>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Model &amp; checkpoint</h2><em>protected</em></div>
+          <div class="card-b">
+            <dl class="kv">
+              <div><dt>Default checkpoint</dt><dd id="settingsCkpt">epoch_250.pt</dd></div>
+              <div><dt>Observation</dt><dd>13,977 floats</dd></div>
+              <div><dt>Training</dt><dd id="settingsTraining">untouched</dd></div>
+              <div><dt>LSTM reset</dt><dd>at battle boundaries</dd></div>
+            </dl>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-h"><h2>Data boundaries</h2><em>privacy</em></div>
+          <div class="card-b"><p class="section-note">Only the selected game window is captured. Window discovery is restricted to Clash Royale and Android emulator titles. Captures and recordings stay on this machine.</p></div>
+        </section>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="toast"></div>
+<canvas id="recordCanvas" width="720" height="1280"></canvas>
+
+<script>
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const fmt = (v, n = 1) => v == null || Number.isNaN(v) ? "—" : Number(v).toFixed(n);
+  const safe = v => String(v == null ? "" : v).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const pretty = v => String(v || "").replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+
+  let state = null, vision = {}, execution = {}, activeTab = "watch", mode = "simulator";
+  let simState = null, prevSimState = null, simReceivedAt = 0, lastSimTick = -1;
+  let simHistory = [], simCommentary = [], archivedRuns = new Set();
+  let lastDecisionKey = "", lastCommentaryText = "", connected = true;
+  let sourcesLoaded = false, windowsCache = [], recordingsCache = [];
+  let browserRecordings = [], recActive = false, recorder = null, recChunks = [];
+  let recStartedAt = 0, recStartMeta = null, recEvents = [], recMime = "";
+  let lastRecEventKey = "", labLastUrl = "", fx = [], confettiUntil = 0, introUntil = 0;
+  let resizeTimer = null, bootModeChosen = false;
+
+  const SETTINGS_KEY = "elixirmind.settings.v1";
+  const MATCH_KEY = "elixirmind.matches.v1";
+
+  // ---------------------------------------------------------------- settings
+  function storedSettings() {
+    try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"); } catch { return {}; }
+  }
+  function saveLocalSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(uiSettings())); } catch {}
+  }
+  function uiSettings() {
+    return {
+      kind: $("sourceKind").value,
+      window: $("windowSelect").value,
+      recording: $("recordingSelect").value,
+      detector: $("detectorSelect").value,
+      detectionFps: Number($("detectionFps").value),
+      videoFps: Number($("videoFps").value),
+      videoWidth: Number($("videoWidth").value),
+      playbackSpeed: Number($("playbackSpeed").value),
+      loop: $("loopReplay").checked,
+      commentary: $("commentaryToggle").checked,
+      tts: $("ttsToggle").checked,
+      recordBitrate: Number($("recordBitrate").value),
+    };
+  }
+  function applySettingsToForm(cfg) {
+    if (!cfg) return;
+    const saved = storedSettings();
+    const c = Object.assign({}, cfg, saved);
+    if (c.kind) $("sourceKind").value = c.kind;
+    if (c.detector) $("detectorSelect").value = c.detector;
+    if (c.detectionFps) $("detectionFps").value = String(c.detectionFps);
+    if (c.videoFps) $("videoFps").value = String(c.videoFps);
+    if (c.videoWidth) $("videoWidth").value = String(c.videoWidth);
+    if (c.playbackSpeed) $("playbackSpeed").value = String(c.playbackSpeed);
+    if (c.recordBitrate) $("recordBitrate").value = String(c.recordBitrate);
+    $("loopReplay").checked = !!c.loop;
+    if (typeof c.commentary === "boolean") $("commentaryToggle").checked = c.commentary;
+    if (typeof c.tts === "boolean") $("ttsToggle").checked = c.tts;
+    toggleSourceFields();
+  }
+  function toggleSourceFields() {
+    const kind = $("sourceKind").value;
+    $("windowField").classList.toggle("hidden", kind !== "window");
+    $("recordingField").classList.toggle("hidden", kind !== "recording");
+  }
+  $("sourceKind").addEventListener("change", toggleSourceFields);
+
+  function toast(text) {
+    const el = $("toast");
+    el.textContent = text;
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), 4200);
+  }
+
+  // ------------------------------------------------------------------ tabs
+  document.querySelectorAll(".tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      activeTab = tab.dataset.tab;
+      document.querySelectorAll(".tab").forEach(t => {
+        const on = t === tab;
+        t.classList.toggle("active", on);
+        t.setAttribute("aria-selected", String(on));
+      });
+      document.querySelectorAll(".panel").forEach(p =>
+        p.classList.toggle("active", p.id === "panel-" + activeTab));
+      if (activeTab === "vision") requestLabFrame();
+      if (activeTab === "replays") { renderRecordings(); loadSources(); }
+      if (activeTab === "settings") loadSources();
+      if (activeTab === "watch") setTimeout(drawObsOverlay, 80);
+    });
+  });
+
+  // -------------------------------------------------------------- API helpers
+  async function api(path, options = {}) {
+    const response = await fetch(path, Object.assign({ cache: "no-store" }, options));
+    if (!response.ok) {
+      let detail = "HTTP " + response.status;
+      try { const body = await response.json(); detail = body.message || body.error || detail; } catch {}
+      throw new Error(detail);
+    }
+    return response.json();
+  }
+  async function command(name, extra = {}) {
+    try {
+      const body = await api("/api/command", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({ command: name }, extra)),
+      });
+      if (body.state) render(body.state);
+      if (!body.ok) toast(body.message || "Command rejected");
+      return body;
+    } catch (err) { toast("Server error: " + err.message); return null; }
+  }
+
+  let sourcesLoading = false;
+  async function loadSources() {
+    if (sourcesLoading) return;
+    sourcesLoading = true;
+    try {
+      const [w, r] = await Promise.all([api("/api/windows"), api("/api/recordings")]);
+      windowsCache = w.windows || [];
+      recordingsCache = r.recordings || [];
+      const wsel = $("windowSelect");
+      const qsel = $("quickWindowSelect");
+      if (!windowsCache.length) {
+        wsel.innerHTML = '<option value="">No game window found</option>';
+        qsel.innerHTML = '<option value="">No Clash Royale window found — open the game first</option>';
+      } else {
+        const options = windowsCache.map(x =>
+          `<option value="${safe(x.title)}">${safe(x.title)} · ${x.width}×${x.height}</option>`).join("");
+        wsel.innerHTML = options;
+        qsel.innerHTML = options;
+      }
+      const rsel = $("recordingSelect");
+      if (!recordingsCache.length) {
+        rsel.innerHTML = '<option value="">No recorded battle found</option>';
+      } else {
+        rsel.innerHTML = recordingsCache.map(x =>
+          `<option value="${safe(x.path)}">${safe(x.label)} · ${x.frames} frames</option>`).join("");
+      }
+      sourcesLoaded = true;
+      const cfg = vision.config || storedSettings();
+      if (cfg.window && windowsCache.some(x => x.title === cfg.window)) {
+        wsel.value = cfg.window; qsel.value = cfg.window;
+      }
+      if (!qsel.value && windowsCache.length) qsel.value = windowsCache[0].title;
+      if (cfg.recording && recordingsCache.some(x => x.path === cfg.recording)) rsel.value = cfg.recording;
+      renderDiskRecordings();
+    } catch (err) {
+      console.warn("source discovery failed", err);
+    } finally {
+      sourcesLoading = false;
+    }
+  }
+
+  function renderDiskRecordings() {
+    const host = $("diskRecordings");
+    if (!recordingsCache.length) {
+      host.innerHTML = '<p class="empty">No recorded battles found.</p>';
+      $("diskCount").textContent = "";
+      return;
+    }
+    $("diskCount").textContent = recordingsCache.length + " found";
+    host.innerHTML = recordingsCache.map((r, i) => `
+      <div class="row" style="grid-template-columns:1fr 64px 60px">
+        <div><b style="font-size:10.5px">${safe(r.label.split("/").slice(-2).join("/"))}</b><div class="s" style="text-align:left">${r.frames} frames · ${fmt(r.fps, 1)} fps</div></div>
+        <div class="s">${r.width || "?"}×${r.height || "?"}</div>
+        <button class="btn sm" data-load-rec="${i}">Analyze</button>
+      </div>`).join("");
+    host.querySelectorAll("[data-load-rec]").forEach(btn => btn.addEventListener("click", () => {
+      const rec = recordingsCache[Number(btn.dataset.loadRec)];
+      $("sourceKind").value = "recording";
+      $("recordingSelect").value = rec.path;
+      toggleSourceFields();
+      startObservation();
+    }));
+  }
+
+  // ------------------------------------------------------------------ mode
+  function setMode(next) {
+    if (next === "authorized") {
+      toast("Autonomous external execution unavailable — authorized testing interface required.");
+      return;
+    }
+    mode = next;
+    $("modeSim").classList.toggle("active", next === "simulator");
+    $("modeObs").classList.toggle("active", next === "observation");
+    $("modeChip").textContent = next === "simulator" ? "SIMULATOR" : "OBSERVATION";
+    $("simControls").classList.toggle("hidden", next !== "simulator");
+    $("obsControls").classList.toggle("hidden", next !== "observation");
+    $("viewerStage").classList.toggle("obs", next === "observation");
+    $("arena").classList.toggle("hidden", next === "observation");
+    const hasVideo = !!(vision.video && vision.video.available);
+    $("obsFeed").classList.toggle("hidden", next !== "observation" || !hasVideo);
+    $("obsOverlay").classList.toggle("hidden", next !== "observation" || !hasVideo);
+    $("stagePlaceholder").classList.toggle("hidden",
+      next === "observation" ? !!(vision.video && vision.video.available) :
+      !!(simState && simState.players));
+    if (next === "observation") ensureStream();
+    $("stagePill").textContent = next === "simulator" ? "SIMULATOR · LIVE" : "OBSERVATION · READ ONLY";
+    render(state);
+  }
+  $("modeSim").addEventListener("click", () => setMode("simulator"));
+  $("modeObs").addEventListener("click", () => {
+    setMode("observation");
+    if (!vision.video || !vision.video.available) toast("Choose a game window or recorded battle, then press Connect Screen.");
+  });
+  $("modeAuth").addEventListener("click", () =>
+    toast("Autonomous external execution unavailable — authorized testing interface required."));
+
+  // --------------------------------------------------------------- simulator
+  $("startBtn").addEventListener("click", () => {
+    setMode("simulator");
+    introUntil = performance.now() + 1600;
+    command("start");
+  });
+  $("pauseBtn").addEventListener("click", () => command("pause"));
+  $("resumeBtn").addEventListener("click", () => command("resume"));
+  $("stopBtn").addEventListener("click", () => command("stop"));
+  $("restartBtn").addEventListener("click", () => { introUntil = performance.now() + 1600; command("restart"); });
+  $("emergencyBtn").addEventListener("click", () => {
+    command(visionActive() ? "vision_stop" : "emergency");
+    if (recActive) stopRecording();
+  });
+
+  // ------------------------------------------------------------ AI control
+  async function startAiAnalysis() {
+    if (visionActive()) { toast("Analysis is already running."); return; }
+    await connectRealGame();
+  }
+  async function startAiAutonomous() {
+    if (visionActive()) await command("vision_stop");
+    if (["running", "paused"].includes(state?.status)) await command("stop");
+    const config = await command("gui_config", {
+      options: { dryRun: $("aiDryRun").checked, speed: Number($("aiSpeed").value) },
+    });
+    if (!config?.ok) return;
+    if (!execution.surface?.running) {
+      const opened = await command("surface_open");
+      if (!opened?.ok) { toast(opened?.message || "Could not open the test surface."); return; }
+    }
+    await command("execution_calibrate");
+    const started = await command("gui_start");
+    if (started?.ok) toast($("aiDryRun").checked
+      ? "Autonomous simulator started in dry run."
+      : "Autonomous simulator started; physical clicks target the test surface only.");
+  }
+  $("aiAnalysisBtn").addEventListener("click", startAiAnalysis);
+  $("aiAutoBtn").addEventListener("click", startAiAutonomous);
+  $("aiPauseBtn").addEventListener("click", () => command("gui_pause"));
+  $("aiResumeBtn").addEventListener("click", () => command("gui_resume"));
+  $("aiStopBtn").addEventListener("click", () => command("gui_stop"));
+  $("aiEmergencyBtn").addEventListener("click", async () => {
+    const result = await command("emergency");
+    if (result?.ok) toast("Emergency stop: queued actions cancelled.");
+  });
+  $("aiCalibrateBtn").addEventListener("click", async () => {
+    await command("surface_open");
+    const result = await command("execution_calibrate");
+    if (result?.ok) toast("Test surface calibrated.");
+  });
+  $("aiPreviewBtn").addEventListener("click", async () => {
+    try {
+      const p = await api("/api/execution/preview?slot=0&x=9&y=10");
+      if (!p.calibrated) { toast("No calibration. Press Calibrate first."); return; }
+      toast(`Dry-run points: card ${p.card.join(",")} · target ${p.target.join(",")} · no click sent`);
+    } catch (err) { toast("Preview failed: " + err.message); }
+  });
+  $("aiSurfaceBtn").addEventListener("click", async () => {
+    const result = await command("surface_open");
+    if (result?.ok) toast("Test surface opened.");
+  });
+  $("aiDryRun").addEventListener("change", () =>
+    command("gui_config", { options: { dryRun: $("aiDryRun").checked } }));
+  $("aiSpeed").addEventListener("change", () =>
+    command("gui_config", { options: { speed: Number($("aiSpeed").value) } }));
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && (execution.running || execution.status === "paused")) {
+      event.preventDefault();
+      command("emergency");
+      toast("Emergency stop: queued GUI actions cancelled.");
+    }
+  });
+  document.querySelectorAll(".speed-btn").forEach(btn => btn.addEventListener("click", () =>
+    command("speed", { speed: Number(btn.dataset.speed) })));
+
+  // ------------------------------------------------------------------ vision
+  function visionActive() {
+    return ["connecting", "live", "replay"].includes((vision || {}).status);
+  }
+  async function startObservation() {
+    saveLocalSettings();
+    setMode("observation");
+    await command("vision_start", { options: uiSettings() });
+  }
+  $("visionStartBtn").addEventListener("click", startObservation);
+  $("visionStopBtn").addEventListener("click", () => command("vision_stop"));
+
+  async function connectRealGame() {
+    if (!windowsCache.length) await loadSources();
+    let title = $("quickWindowSelect").value;
+    if (!title && windowsCache.length) {
+      title = windowsCache[0].title;
+      $("quickWindowSelect").value = title;
+    }
+    if (!title) {
+      toast("No Clash Royale window found. Open the official game, then press Refresh sources.");
+      return;
+    }
+    $("sourceKind").value = "window";
+    $("windowSelect").value = title;
+    $("videoFps").value = "30";
+    $("videoWidth").value = "0";
+    $("detectionFps").value = "2";
+    saveLocalSettings();
+    setMode("observation");
+    toast("Connecting to " + title + " — read-only window capture.");
+    await command("vision_start", { options: uiSettings() });
+  }
+  $("quickConnectBtn").addEventListener("click", connectRealGame);
+  $("quickStopBtn").addEventListener("click", () => command("vision_stop"));
+  $("quickFullscreenBtn").addEventListener("click", () => $("fullscreenBtn").click());
+  $("saveSettingsBtn").addEventListener("click", async () => {
+    saveLocalSettings();
+    const body = await command("vision_config", { options: uiSettings() });
+    if (body && body.ok) toast("Settings saved. They apply to the next observation session.");
+  });
+  $("saveConnectBtn").addEventListener("click", startObservation);
+  $("refreshSourcesBtn").addEventListener("click", loadSources);
+
+  function ensureStream() {
+    if (!vision.video || !vision.video.available) return;
+    const token = String(vision.startedAt || vision.video.seq || "live");
+    const src = "/api/stream.mjpg?session=" + encodeURIComponent(token);
+    if ($("obsFeed").dataset.stream !== src) {
+      $("obsFeed").dataset.stream = src;
+      $("obsFeed").src = src;
+      $("obsFeed").classList.remove("hidden");
+      $("stagePlaceholder").classList.add("hidden");
+    }
+  }
+  $("obsFeed").addEventListener("error", () => {
+    $("stagePill").textContent = "OBSERVATION · STREAM RETRY";
+  });
+
+  // -------------------------------------------------------------- fullscreen
+  $("fullscreenBtn").addEventListener("click", async () => {
+    try {
+      if (!document.fullscreenElement) await $("viewerCard").requestFullscreen();
+      else await document.exitFullscreen();
+    } catch (err) { toast("Fullscreen unavailable: " + err.message); }
+  });
+  $("theaterBtn").addEventListener("click", () => {
+    document.body.classList.toggle("theater");
+    $("theaterBtn").textContent = document.body.classList.contains("theater") ? "▣" : "▭";
+          setTimeout(() => { drawObsOverlay(); drawLabOverlay(); }, 60);
+  });
+
+  // ----------------------------------------------------------------- recording
+  function recorderSupported() {
+    return typeof MediaRecorder !== "undefined" && HTMLCanvasElement.prototype.captureStream;
+  }
+  function pickMime() {
+    // VP8 is chosen first: VP9 silently yields an empty encoder on some
+    // 720x1280 headless/software configurations, while VP8 produces valid WebM.
+    const choices = ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"];
+    return choices.find(m => MediaRecorder.isTypeSupported(m)) || "";
+  }
+  $("recordBtn").addEventListener("click", toggleRecording);
+  $("recordBtn2").addEventListener("click", toggleRecording);
+  function toggleRecording() { recActive ? stopRecording() : startRecording(); }
+
+  function startRecording() {
+    if (!recorderSupported()) { toast("This browser cannot record canvas video."); return; }
+    if (recActive) return;
+    const mime = pickMime();
+    if (!mime) { toast("No supported WebM recorder in this browser."); return; }
+    try {
+      drawRecordingFrame();
+      const stream = $("recordCanvas").captureStream(30);
+      recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: Number($("recordBitrate").value) });
+    } catch (err) { toast("Recording failed to start: " + err.message); return; }
+    recMime = mime; recChunks = []; recEvents = []; lastRecEventKey = "";
+    recStartMeta = {
+      mode, checkpoint: (state?.setup?.checkpoint) || "epoch_250.pt",
+      result: null, decisions: 0,
+    };
+    recStartedAt = performance.now(); recActive = true;
+    recorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onerror = e => toast("Recorder error: " + (e.error?.message || "unknown"));
+    recorder.onstop = () => setTimeout(finishRecording, 180);
+    recorder.start(1000);
+    $("recordBtn").classList.add("recording");
+    $("recordBtn").textContent = "■ Stop";
+    $("recordBtn2").textContent = "■ Stop recording";
+    recordFrameLoop();
+    toast("Recording the viewer locally. Nothing is uploaded.");
+  }
+  function stopRecording() {
+    if (!recActive) return;
+    recActive = false;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    $("recordBtn").classList.remove("recording");
+    $("recordBtn").textContent = "● Record";
+    $("recordBtn2").textContent = "● Start recording";
+    $("recordingDuration").textContent = "";
+  }
+  function finishRecording() {
+    const duration = (performance.now() - recStartedAt) / 1000;
+    if (!recChunks.length) {
+      toast("The browser produced no video frames. Nothing was saved.");
+      return;
+    }
+    const blob = new Blob(recChunks, { type: recMime || "video/webm" });
+    const url = URL.createObjectURL(blob);
+    const meta = Object.assign({}, recStartMeta || {}, {
+      id: "rec-" + Date.now(), url, duration, size: blob.size,
+      date: new Date().toLocaleString(),
+      events: recEvents.slice(),
+      result: (mode === "simulator" ? state?.result : vision.result) || "In progress",
+      decisions: recEvents.length,
+    });
+    browserRecordings.unshift(meta);
+    renderRecordings();
+    toast("Recording saved to this tab (" + fmt(duration, 1) + " s WebM).");
+  }
+  function recordFrameLoop() {
+    if (!recActive) return;
+    drawRecordingFrame();
+    requestAnimationFrame(recordFrameLoop);
+  }
+  function drawRecordingFrame() {
+    const canvas = $("recordCanvas");
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    ctx.fillStyle = "#04070c"; ctx.fillRect(0, 0, W, H);
+    if (mode === "simulator") {
+      const src = $("arena");
+      const scale = Math.min(W / src.width, H / src.height);
+      const dw = src.width * scale, dh = src.height * scale;
+      ctx.drawImage(src, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      const img = $("obsFeed");
+      if (img.complete && img.naturalWidth) {
+        const scale = Math.min(W / img.naturalWidth, H / img.naturalHeight);
+        const dw = img.naturalWidth * scale, dh = img.naturalHeight * scale;
+        const ox = (W - dw) / 2, oy = (H - dh) / 2;
+        ctx.drawImage(img, ox, oy, dw, dh);
+        drawEntityOverlay(ctx, { x: ox, y: oy, w: dw, h: dh }, vision, true);
+      }
+    }
+    const grad = ctx.createLinearGradient(0, H - 90, 0, H);
+    grad.addColorStop(0, "rgba(0,0,0,0)"); grad.addColorStop(1, "rgba(0,0,0,.8)");
+    ctx.fillStyle = grad; ctx.fillRect(0, H - 90, W, 90);
+    ctx.fillStyle = "#eef4ff"; ctx.font = "700 22px Inter, system-ui";
+    ctx.fillText("ELIXIRMIND LIVE", 30, H - 40);
+    ctx.fillStyle = "#8fa3be"; ctx.font = "500 15px Inter, system-ui";
+    ctx.fillText(mode === "simulator" ? "Neural simulator · epoch 250" : "Real-game observation · read only", 30, H - 18);
+  }
+  function captureRecordingEvent() {
+    if (!recActive) return;
+    const d = currentDecision();
+    if (!d) return;
+    const key = (mode === "simulator" ? (state?.runId + ":" + d.tick) : (d.at + ":" + d.cardName + ":" + d.tick));
+    if (key === lastRecEventKey) return;
+    lastRecEventKey = key;
+    recEvents.push({
+      t: Number(((performance.now() - recStartedAt) / 1000).toFixed(2)),
+      tick: d.tick, card: d.cardName,
+      tile: d.wait ? null : [d.x, d.y],
+      probability: d.probability ?? (d.policy?.find?.(p => p.chosen)?.probability),
+      shadow: !!d.shadow,
+    });
+  }
+
+  // ------------------------------------------------------------------ render
+  function render(next) {
+    if (!next) return;
+    state = next;
+    vision = next.vision || {};
+    execution = next.execution || {};
+    if (!sourcesLoaded) loadSources();
+    if (!bootModeChosen && ["live", "replay"].includes(vision.status) &&
+        !["running", "paused"].includes(next.status)) {
+      bootModeChosen = true;
+      setMode("observation");
+      return;
+    }
+    const cfg = vision.config;
+    if (cfg && !$("detectorSelect").dataset.init) {
+      applySettingsToForm(cfg);
+      $("detectorSelect").dataset.init = "1";
+    }
+    if (Array.isArray(next.players) && next.players.length === 2) updateSim(next);
+    renderHeader();
+    renderWatch();
+    renderExecution();
+    renderAnalytics();
+    renderVisionLab();
+    if (activeTab === "replays") renderMatchLog();
+    captureRecordingEvent();
+    if (recActive) $("recordingDuration").textContent = fmt((performance.now() - recStartedAt) / 1000, 1) + " s";
+    maybeSpeak();
+  }
+
+  function statusOf() {
+    return mode === "observation" ? (vision.status || "idle") : (state?.status || "idle");
+  }
+  function renderHeader() {
+    const obsMode = mode === "observation";
+    const board = mode === "simulator" ? activeBoard() : null;
+    const guiView = !!board && board !== state;
+    const st = obsMode ? (vision.status || "idle") : (board?.status || state?.status || "idle");
+    $("connDot").className = "dot " + st;
+    const label = obsMode
+      ? `READ-ONLY · ${(vision.status || "idle").toUpperCase()} · ${vision.screen || "no screen"}`
+      : guiView
+        ? `GUI SIMULATOR · ${String(board.status || "idle").toUpperCase()} · ${board.message || ""}`
+        : `${(state?.status || "loading").toUpperCase()} · ${state?.message || ""}`;
+    $("connText").textContent = connected ? label : "DISCONNECTED";
+    $("ckptChip").textContent = "epoch " + (state?.setup?.epoch ?? 250);
+    $("modeChip").textContent = mode === "simulator" ? "SIMULATOR" : "OBSERVATION";
+    $("stagePill").className = "pill" + (st === "error" ? " alert" : "");
+    $("stagePill").textContent = mode === "simulator"
+      ? `SIMULATOR · ${(board?.status || state?.status || "idle").toUpperCase()}`
+      : `OBSERVATION · ${(vision.status || "idle").toUpperCase()}`;
+  }
+
+  function updateSim(next) {
+    const changed = !simState || next.runId !== simState.runId || next.tick !== simState.tick;
+    if (changed) {
+      const oldUnits = new Map((simState?.units || []).map(u => [u.id, u]));
+      prevSimState = simState; simState = next; simReceivedAt = performance.now();
+      for (const u of next.units || []) {
+        const old = oldUnits.get(u.id);
+        if (old && u.hp < old.hp - 0.5) {
+          const [x, y] = point(u.x, u.y);
+          for (let i = 0; i < 5; i++) fx.push({x, y, vx:(Math.random()-.5)*1.8, vy:-Math.random()*1.7-0.4, life:1, max:1, kind:"damage"});
+        }
+      }
+      if (next.result && (!prevSimState || prevSimState.result !== next.result)) {
+        confettiUntil = performance.now() + 4200;
+        archiveMatch(next);
+      }
+      if (next.decision && next.decision.tick !== lastSimTick) {
+        lastSimTick = next.decision.tick;
+        simHistory.unshift({at: "tick " + next.decision.tick, tick: next.decision.tick,
+          cardName: next.decision.cardName, x: next.decision.x, y: next.decision.y,
+          wait: next.decision.wait, accepted: next.decision.accepted,
+          probability: next.decision.policy?.find?.(p => p.chosen)?.probability});
+        simHistory = simHistory.slice(0, 16);
+        const d = next.decision;
+        simCommentary.unshift({
+          at: new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"}),
+          kind: d.wait ? "policy" : d.accepted ? "observed" : "unknown",
+          text: d.wait ? "Neural policy selected Wait." :
+            `${d.cardName} ${d.accepted ? "deployment accepted" : "deployment rejected"} at tile (${d.x.toFixed(1)}, ${d.y.toFixed(1)}).`,
+        });
+        simCommentary = simCommentary.slice(0, 14);
+      }
+    }
+    if (simState.status === "finished" && simState.result) archiveMatch(simState);
+  }
+
+  function activeBoard() {
+    if (mode !== "simulator") return simState;
+    const directActive = ["running", "paused"].includes(state?.status);
+    const guiLive = execution && (execution.running || execution.status === "paused");
+    if (guiLive && !directActive) return execution;
+    const directIdle = !state || ["idle", "stopped"].includes(state.status);
+    if (execution && (execution.tick || 0) > 0 && directIdle) return execution;
+    return simState;
+  }
+
+  function battleModel() {
+    if (mode === "observation") {
+      const towers = (vision.towers || []).map(t => {
+        const slot = /King/i.test(t.name) ? 0 : /Left/i.test(t.name) ? 1 : 2;
+        return {
+          team: t.team, name: t.name, hpFraction: t.hpFraction, measured: t.measured,
+          destroyed: t.destroyed || t.hpFraction <= 0.001, slot,
+          x: slot === 0 ? 8.5 : slot === 1 ? 3 : 14,
+          y: t.team === 0 ? (slot === 0 ? 2.5 : 6) : (slot === 0 ? 30.5 : 27),
+        };
+      });
+      return {
+        towers, elixir: vision.elixir || 0, hand: vision.hand || [],
+        seconds: vision.timer?.secondsRemaining ?? 180,
+        estimated: vision.timer?.estimated !== false,
+        result: vision.result, shadow: true,
+        names: {blue: "FRIENDLY", red: "OPPONENT"},
+        subs: {blue: "observed player", red: "observed opponent"},
+      };
+    }
+    const board = activeBoard();
+    const p = board?.players;
+    if (!p) return {towers: [], elixir: 0, hand: [], seconds: 180};
+    const towers = [];
+    p.forEach((player, team) => player.towers.forEach(t => towers.push({
+      team, name: t.name, slot: t.slot, x: t.x, y: t.y,
+      hpFraction: t.maxHp > 0 ? t.hp / t.maxHp : 0,
+      measured: true, destroyed: t.hp <= 0,
+    })));
+    return {
+      towers, elixir: p[0].elixir, hand: p[0].hand,
+      seconds: Math.max(0, (board.regulationTicks || 1800) - (board.tick || 0)) / 10,
+      estimated: false, result: board.result, shadow: false,
+      names: {blue: "ELIXIRMIND", red: "CIPHER"},
+      subs: {blue: "trained agent", red: "heuristic opponent"},
+    };
+  }
+
+  function crownsFor(towers, team) {
+    const enemy = team === 0 ? 1 : 0;
+    const enemyTowers = towers.filter(t => t.team === enemy);
+    const king = enemyTowers.find(t => /King/i.test(t.name));
+    if (king && king.destroyed) return 3;
+    return Math.min(3, enemyTowers.filter(t => /Princess/i.test(t.name) && t.destroyed).length);
+  }
+
+  function updateQuickCapture() {
+    const active = visionActive();
+    $("quickStopBtn").disabled = !active;
+    $("quickConnectBtn").disabled = active;
+    $("quickConnectBtn").textContent = active ? "● CAPTURING" : "● CONNECT REAL GAME";
+    const v = vision || {};
+    const fps = v.video?.fps;
+    const age = v.video?.frameAgeMs;
+    const stamp = v.video?.lastFrameAt;
+    if (active && v.video?.available) {
+      const target = v.video.fpsTarget || 30;
+      $("quickMeta").textContent = `CAPTURE ${fmt(fps, 1)} FPS · STREAM TARGET ${fmt(target, 0)} FPS · AGE ${fmt(age, 0)} ms · ${stamp || "—"}`;
+      $("quickMeta").style.color = (v.video.stalled || v.video.black) ? "#ffb3b0" : "#9fd9ff";
+    } else if (v.status === "connecting") {
+      $("quickMeta").textContent = "Opening Windows Graphics Capture…";
+      $("quickMeta").style.color = "#f6dda2";
+    } else {
+      $("quickMeta").textContent = v.status ? `Capture ${v.status}` : "No capture";
+      $("quickMeta").style.color = "#a9c4e6";
+    }
+    const err = $("captureError");
+    let problem = "";
+    if (v.status === "error") problem = v.message || "Capture failed. Reopen the game and connect again.";
+    else if (mode === "observation") {
+      if (v.video?.black) problem = v.message || "The source is delivering black frames.";
+      else if (v.video?.stalled) problem = v.message || "No new frames. The window may be minimized.";
+    }
+    err.classList.toggle("hidden", !problem);
+    if (problem) err.innerHTML = '<span>⚠</span><span>' + safe(problem) + '</span>';
+  }
+
+  function renderWatch() {
+    if (!state) return;
+    const b = battleModel();
+    $("blueName").textContent = b.names?.blue || "ELIXIRMIND";
+    $("redName").textContent = b.names?.red || "CIPHER";
+    $("blueWho").textContent = b.subs?.blue || "";
+    $("redWho").textContent = b.subs?.red || "";
+    $("scoreMeta").textContent = mode === "observation" ? (vision.screen || "observation") : "simulator";
+    const blueC = crownsFor(b.towers, 0), redC = crownsFor(b.towers, 1);
+    [...$("blueCrowns").children].forEach((c, i) => c.classList.toggle("on", i < blueC));
+    [...$("redCrowns").children].forEach((c, i) => c.classList.toggle("on", i < redC));
+    renderDots("blueDots", b.towers.filter(t => t.team === 0));
+    renderDots("redDots", b.towers.filter(t => t.team === 1));
+    $("elixirBar").style.width = Math.max(0, Math.min(100, b.elixir * 10)) + "%";
+    $("elixirVal").textContent = fmt(b.elixir, 1);
+    $("handRow").innerHTML = (b.hand || []).length
+      ? b.hand.map(c => `<div class="c ${c.id < 0 ? "unknown" : ""}"><b>${safe(c.id < 0 ? "Unknown" : c.name)}</b><span>${c.id < 0 ? "?" : c.cost}</span></div>`).join("")
+      : '<div class="c unknown"><b>No hand read</b><span>—</span></div>'.repeat(4);
+    $("clock").textContent = clockText(b.seconds);
+    const remaining = b.seconds;
+    $("battleNote").textContent = mode === "observation"
+      ? "Tower health and timer are screen estimates. Crowns reflect observed destroyed towers only."
+      : "Exact simulator state: towers, elixir and clock are read from the engine.";
+
+    $("stagePlaceholder").classList.toggle("hidden",
+      mode === "simulator" ? !!(activeBoard() && activeBoard().players) : !!(vision.video && vision.video.available));
+    $("sessionCkpt").textContent = state.setup?.checkpoint || "—";
+    $("sessionDevice").textContent = state.setup?.device || "—";
+    $("sessionCapture").textContent = mode === "observation"
+      ? (visionActive()
+        ? `${fmt((vision.capture || {}).fps, 1)} fps · ${vision.video?.width || 0}×${vision.video?.height || 0}`
+        : `${(vision.status || "off").toUpperCase()} · last frame retained`)
+      : "engine clock";
+    $("sessionDetect").textContent = mode === "observation"
+      ? `${(vision.detection || {}).backend || "—"} · ${fmt((vision.detection || {}).latencyMs, 0)} ms`
+      : "—";
+    $("obsSourceLabel").textContent = mode === "observation"
+      ? (vision.config?.kind === "recording" ? (vision.config.recording || "").split("/").slice(-2).join("/") : (vision.config?.window || "no source"))
+      : "No source";
+    if (mode === "observation" && vision.video?.available) {
+      $("obsFeed").classList.remove("hidden");
+      $("obsOverlay").classList.remove("hidden");
+      ensureStream();
+      drawObsOverlay();
+    }
+    $("sessionNote").textContent = mode === "observation"
+      ? (vision.message || "Read-only observation. No input is sent.")
+      : "Trained policy controls the blue side. Every decision is produced by the checkpoint.";
+
+    const d = currentDecision();
+    renderDecision(d, b);
+    renderPolicy($("watchPolicy"), d);
+    renderCommentary();
+    updateControls();
+    updateResult(b);
+  }
+
+  function renderDots(id, towers) {
+    const host = $(id);
+    const ordered = [0, 1, 2].map(slot => towers.find(t => t.slot === slot)).filter(Boolean);
+    host.innerHTML = ordered.map(t => {
+      const frac = Math.max(0, Math.min(1, t.hpFraction || 0));
+      return `<span class="tdot ${t.measured === false ? "unk" : ""}" title="${safe(t.name)} ${Math.round(frac * 100)}%"><i style="width:${(frac * 100).toFixed(0)}%"></i></span>`;
+    }).join("");
+  }
+
+  function currentDecision() {
+    if (mode === "observation") return vision.decision || null;
+    return activeBoard()?.decision || null;
+  }
+
+  function renderDecision(d, b) {
+    if (!d) {
+      $("decisionCard").textContent = mode === "observation"
+        ? (vision.inMatch ? "Warming up" : "No battle board")
+        : (state.status === "idle" ? "Waiting for Start AI" : "No decision yet");
+      $("decisionTarget").textContent = "";
+      $("decisionBadge").className = "badge wait";
+      $("decisionBadge").textContent = "IDLE";
+      ["decisionValue", "decisionMs", "decisionSlot", "decisionConf"].forEach(id => $(id).textContent = "—");
+      $("decisionTick").textContent = "";
+      $("decisionReason").classList.add("hidden");
+      return;
+    }
+    $("decisionCard").textContent = d.cardName;
+    $("decisionTarget").textContent = d.wait ? "hold elixir" : `tile (${Number(d.x).toFixed(1)}, ${Number(d.y).toFixed(1)})`;
+    const badge = $("decisionBadge");
+    if (d.shadow) { badge.className = "badge shadow"; badge.textContent = "SHADOW"; }
+    else if (d.wait) { badge.className = "badge wait"; badge.textContent = "WAIT"; }
+    else if (d.accepted) { badge.className = "badge ok"; badge.textContent = "DEPLOYED"; }
+    else { badge.className = "badge no"; badge.textContent = "REJECTED"; }
+    $("decisionValue").textContent = fmt(d.stateValue, 3);
+    $("decisionMs").textContent = fmt(d.inferenceMs, 1) + " ms";
+    $("decisionSlot").textContent = d.wait ? "—" : (d.slot ?? "—");
+    const chosen = d.policy?.find?.(p => p.chosen);
+    $("decisionConf").textContent = chosen ? (chosen.probability * 100).toFixed(1) + "%" : "—";
+    $("decisionConfWrap").classList.toggle("hidden", !chosen);
+    $("decisionTick").textContent = d.tick != null ? "tick " + d.tick : "";
+    const reason = $("decisionReason");
+    if (d.reason) { reason.textContent = "Engine: " + d.reason; reason.classList.remove("hidden"); }
+    else reason.classList.add("hidden");
+  }
+
+  function renderPolicy(host, d) {
+    if (!host) return;
+    if (!d || !d.policy || !d.policy.length) {
+      host.innerHTML = '<p class="empty">Policy probabilities appear with the first decision.</p>';
+      return;
+    }
+    host.innerHTML = d.policy.slice().sort((a, b) => b.probability - a.probability).map(p => `
+      <div class="policy-row ${p.chosen ? "chosen" : ""} ${p.name === "Wait" ? "wait" : ""}">
+        <span class="nm">${safe(p.name)}</span><span class="cost">${p.name === "Wait" ? "—" : p.cost}</span>
+        <div class="bar"><i style="width:${(p.probability * 100).toFixed(1)}%"></i></div>
+        <span class="pc">${(p.probability * 100).toFixed(1)}%</span>
+      </div>`).join("");
+  }
+
+  function renderCommentary() {
+    if (!$("commentaryToggle").checked) {
+      $("commentaryList").innerHTML = '<p class="empty">Commentary disabled in Settings.</p>';
+      return;
+    }
+    const items = (mode === "observation" ? (vision.commentary || []) : simCommentary).slice(-9);
+    if (!items.length) {
+      $("commentaryList").innerHTML = '<p class="empty">Commentary appears from observed events and policy outputs.</p>';
+      return;
+    }
+    const html = items.map(c => `<div class="comment"><time>${safe(c.at || "")}</time><div><span class="k ${safe(c.kind || "system")}">${safe(c.kind || "event")}</span>${safe(c.text)}</div></div>`).join("");
+    if ($("commentaryList").innerHTML !== html) $("commentaryList").innerHTML = html;
+    const newest = items[items.length - 1];
+    if (newest && newest.text !== lastCommentaryText) lastCommentaryText = newest.text;
+    const box = $("commentaryList");
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function maybeSpeak() {
+    if (!$("ttsToggle").checked || !$("commentaryToggle").checked) return;
+    const items = mode === "observation" ? (vision.commentary || []) : simCommentary;
+    const text = items[items.length - 1]?.text;
+    if (!text || text === maybeSpeak.last) return;
+    maybeSpeak.last = text;
+    try {
+      speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = 1.02; utter.pitch = .95;
+      speechSynthesis.speak(utter);
+    } catch {}
+  }
+
+  function renderExecution() {
+    const ex = execution || {};
+    const stats = ex.stats || {};
+    const d = ex.decision || (mode === "observation" ? vision.decision : null) || {};
+    const running = !!ex.running;
+    const paused = ex.status === "paused";
+    $("aiStatusChip").textContent = String(ex.status || "idle").toUpperCase();
+    $("aiMessage").textContent = ex.message || "Observation is read-only. GUI execution is limited to the local simulator test surface.";
+    $("aiPauseBtn").disabled = !running || paused;
+    $("aiResumeBtn").disabled = !paused;
+    $("aiStopBtn").disabled = !["running", "paused"].includes(ex.status);
+    $("aiAnalysisBtn").disabled = visionActive();
+    $("aiAutoBtn").disabled = running || paused;
+    $("aiDryRun").checked = ex.dryRun !== false;
+    if (ex.speed) $("aiSpeed").value = String(ex.speed);
+    const dry = ex.dryRun !== false;
+    $("aiModeBadge").textContent = dry ? "DRY RUN" : "LIVE GUI CLICKS";
+    $("aiModeBadge").className = "ai-badge " + (dry ? "dry" : "live");
+    const decisionText = d.wait ? "Wait" : (d.cardName || "—");
+    $("aiDecision").textContent = decisionText;
+    $("aiTarget").textContent = d.wait || d.x == null ? "—" : `(${Math.round(d.x)}, ${Math.round(d.y)})`;
+    $("aiProb").textContent = d.probability == null ? "—" : (Number(d.probability) * 100).toFixed(1) + "%";
+    const players = ex.players || (mode === "observation" ? [] : state?.players);
+    $("aiElixir").textContent = fmt(players?.[0]?.elixir ?? vision.elixir, 1);
+    $("aiEntities").textContent = (ex.units?.length ?? vision.units?.length ?? 0);
+    $("aiAge").textContent = fmt(d.captureAgeMs ?? vision.video?.frameAgeMs, 0) + " ms";
+    $("aiVisionMs").textContent = fmt(vision.detection?.latencyMs, 0) + " ms";
+    $("aiNeuralMs").textContent = fmt(d.inferenceMs ?? vision.policy?.medianLatencyMs, 1) + " ms";
+    $("aiExecMs").textContent = fmt(d.executionMs ?? stats.lastExecutionMs ?? stats.executionLatencyMs, 1) + " ms";
+    $("aiTotalMs").textContent = fmt(d.totalMs ?? stats.endToEndMs, 1) + " ms";
+    $("aiDecisions").textContent = stats.decisions ?? vision.policy?.decisions ?? 0;
+    $("aiSuccess").textContent = stats.successfulActions ?? stats.deployments ?? 0;
+    $("aiRejected").textContent = stats.rejectedActions ?? stats.rejected ?? 0;
+    $("aiWaits").textContent = stats.waits ?? 0;
+    const last = ex.execution?.lastResult || d.execution;
+    $("aiLastResult").textContent = last
+      ? (last.ok ? (last.confirmation || "confirmed") : (last.reason || "rejected"))
+      : "—";
+    const log = (ex.decisionLog || []).slice(-6).reverse();
+    $("aiLog").innerHTML = log.length ? log.map(item => {
+      const stateText = item.wait ? "WAIT" : (item.confirmed ? "CONFIRMED" : (item.valid ? "PENDING" : "REJECTED"));
+      return `<div>#${item.id} ${safe(item.cardName)} ${item.wait ? "" : `→ (${Math.round(item.x)}, ${Math.round(item.y)})`} · ${stateText} · ${fmt(item.inferenceMs, 1)} ms</div>`;
+    }).join("") : "<div>No execution actions yet.</div>";
+  }
+
+  function updateControls() {
+    const simStatus = state.status;
+    $("startBtn").disabled = visionActive() || simStatus === "running" || simStatus === "paused";
+    $("pauseBtn").disabled = simStatus !== "running";
+    $("resumeBtn").disabled = simStatus !== "paused";
+    $("stopBtn").disabled = !["running", "paused"].includes(simStatus);
+    $("restartBtn").disabled = simStatus === "idle" || simStatus === "loading";
+    $("emergencyBtn").disabled = !["running", "paused"].includes(simStatus) && !visionActive();
+    $("visionStartBtn").disabled = visionActive() || (vision.status === "connecting");
+    $("visionStopBtn").disabled = !visionActive();
+    document.querySelectorAll(".speed-btn").forEach(btn =>
+      btn.classList.toggle("active", Number(btn.dataset.speed) === (state.speed || 1)));
+  }
+
+  function updateResult(b) {
+    const result = b.result;
+    const banner = $("resultBanner");
+    if (result) {
+      $("resultTitle").textContent = result;
+      $("resultTitle").style.color = /win/i.test(result) && !/red/i.test(result) ? "#86ffc0" : /draw/i.test(result) ? "var(--gold)" : "var(--red)";
+      const board = activeBoard() || state;
+      const stats = board.stats || state.stats || {};
+      $("resultSub").textContent = mode === "simulator"
+        ? `${stats.decisions || 0} neural decisions · ${stats.deployments || 0} deployments · ${stats.rejected || 0} rejected`
+        : "Observed result screen · no winner inferred";
+      banner.classList.remove("hidden");
+    } else banner.classList.add("hidden");
+  }
+
+  // --------------------------------------------------------------- analytics
+  function renderAnalytics() {
+    const sim = (mode === "simulator" ? (activeBoard()?.stats) : null) || state.stats || {};
+    const v = vision || {};
+    const isObs = mode === "observation";
+    const decisions = isObs ? (v.policy?.decisions || v.decisionHistory?.length || 0) : (sim.decisions || 0);
+    $("aDecisions").textContent = decisions;
+    $("aAccepted").textContent = isObs ? (v.units || []).length + " live" : (sim.deployments || 0);
+    $("aRejected").textContent = isObs ? (v.detection?.unsupported?.length || 0) + " unsup." : (sim.rejected || 0);
+    $("aLatency").textContent = isObs ? fmt(v.policy?.medianLatencyMs, 1) : fmt(sim.medianLatencyMs, 1);
+    $("aCaptureFps").textContent = fmt(v.capture?.fps, 1);
+    $("aDetectMs").textContent = fmt(v.detection?.latencyMs, 0);
+
+    const d = currentDecision();
+    renderPolicy($("analyticsPolicy"), d);
+    $("analyticsPolicyMeta").textContent = d ? (d.shadow ? "shadow decision" : "last decision") : "no decision";
+
+    const history = isObs ? (v.decisionHistory || []).slice().reverse() : simHistory;
+    $("historyMeta").textContent = isObs ? `${history.length} recent` : `${simHistory.length} recent`;
+    $("decisionHistory").innerHTML = history.length ? history.map(h => `
+      <div class="row">
+        <span class="t">${safe(h.at || ("tick " + h.tick))}</span>
+        <span>${safe(h.cardName)}</span>
+        <span class="s">${h.wait ? "wait" : `(${Number(h.x).toFixed(0)}, ${Number(h.y).toFixed(0)})`}</span>
+        <span class="s">${h.probability != null ? (h.probability * 100).toFixed(1) + "%" : "—"}</span>
+      </div>`).join("") : '<p class="empty">No decisions recorded.</p>';
+
+    const obs = v.observation || {};
+    $("obsSize").textContent = obs.size ? obs.size.toLocaleString() : "—";
+    $("obsNonzero").textContent = obs.nonzero ?? "—";
+    $("obsSpatial").textContent = obs.spatialNonzero ?? "—";
+    $("obsOod").textContent = obs.oodFraction != null ? (obs.oodFraction * 100).toFixed(2) + "%" : "—";
+    $("obsHand").textContent = obs.handIdentified != null ? obs.handIdentified + "/4" : "—";
+    $("obsTowers").textContent = obs.towerMeasured != null ? obs.towerMeasured + "/6" : "—";
+    $("obsDiagMeta").textContent = obs.referenceSnapshots ? obs.referenceSnapshots + " ref snapshots" : "";
+    $("obsFlags").innerHTML = (obs.flags || []).map(f => `<span class="flag">${safe(f.replace(/_/g, " "))}</span>`).join("");
+
+    const s = state.setup || {};
+    $("modelCheckpoint").textContent = s.checkpoint || "—";
+    $("modelEpoch").textContent = s.epoch != null ? "epoch " + s.epoch : "";
+    $("modelParams").textContent = (s.parameters || 0).toLocaleString();
+    $("modelObs").textContent = (s.observation_size || 0).toLocaleString() + " floats";
+    $("modelEpisodes").textContent = s.episodes != null ? Number(s.episodes).toLocaleString() : "—";
+    $("modelDevice").textContent = s.device || "cpu";
+    $("modelNote").textContent = s.opponent ? `Simulator opponent: ${s.opponent}.` : "";
+  }
+
+  // ---------------------------------------------------------------- vision lab
+  function renderVisionLab() {
+    const v = vision || {};
+    $("labStatus").textContent = v.status || "idle";
+    $("labFps").textContent = fmt(v.capture?.fps, 1);
+    $("labDetectFps").textContent = fmt(v.detection?.fps, 1);
+    $("labDetectMs").textContent = fmt(v.detection?.latencyMs, 1) + (v.detection?.latencyMs != null ? " ms" : "");
+    const freshAge = ["live", "replay"].includes(v.status) ? v.video?.frameAgeMs : null;
+    $("labAge").textContent = fmt(freshAge, 0);
+    updateQuickCapture();
+    $("labScreen").textContent = v.screen || "—";
+    $("labBackend").textContent = v.detection?.backend || "—";
+    $("labCount").textContent = (v.units || []).length;
+    $("labRes").textContent = v.video?.width ? `${v.video.width}×${v.video.height}` : "—";
+    $("labElixir").textContent = v.elixir != null ? fmt(v.elixir, 1) : "—";
+    $("labTimer").textContent = v.timer ? clockText(v.timer.secondsRemaining) + " est." : "—";
+    $("labSource").textContent = v.config?.kind === "recording"
+      ? (v.config.recording || "recording")
+      : (v.config?.window || "no window selected");
+    $("labFrameMeta").textContent = v.video ? `${v.video.frames || 0} frames · dropped ${v.video.dropped || 0}` : "";
+    $("labHand").textContent = (v.hand || []).length ? v.hand.map(c => c.id < 0 ? "Unknown" : c.name).join(" · ") : "—";
+    const measured = (v.towers || []).filter(t => t.measured).length;
+    $("labTowerCoverage").textContent = `${measured}/6`;
+    $("labUnsupported").textContent = (v.detection?.unsupported || []).length
+      ? v.detection.unsupported.map(u => `${pretty(u.name)} (${u.team === 0 ? "ally" : "enemy"})`).join(", ") : "none";
+    $("labTowers").innerHTML = (v.towers || []).map(t => `
+      <div style="display:flex;justify-content:space-between;gap:8px;font-size:10.5px;padding:3px 0">
+        <span style="color:${t.team ? "#ffa5a2" : "#9cc8ff"}">${t.team ? "Enemy" : "Friendly"} ${safe(t.name)}</span>
+        <span class="mono" style="color:var(--muted)">${Math.round((t.hpFraction || 0) * 100)}%${t.measured ? "" : " · unmeasured"}</span>
+      </div>`).join("");
+
+    const units = v.units || [];
+    $("entityMeta").textContent = `${units.length} on board`;
+    $("entityList").innerHTML = units.length ? units.map(u => `
+      <div class="entity">
+        <span class="swatch ${u.team ? "red" : ""}"></span>
+        <span class="nm">${safe(pretty(u.name))}</span>
+        <span class="cf">${Math.round((u.confidence || 0) * 100)}%</span>
+        <span class="s" style="font-size:9px">(${u.tileX}, ${u.tileY})</span>
+        <span class="tid">#${u.trackId ?? "—"}</span>
+      </div>`).join("") : '<p class="empty">No entities detected on this board.</p>';
+
+    const checks = (v.observation?.checks || []);
+    $("checkMeta").textContent = checks.length ? `${checks.filter(c => c.ok).length}/${checks.length} pass` : "";
+    $("checkList").innerHTML = checks.length ? checks.map(c => `
+      <div class="check ${c.ok ? "ok" : "no"}"><i>${c.ok ? "✓" : "!"}</i><div><b>${safe(c.name)}</b><br><span>${safe(c.detail)}</span></div></div>`).join("") :
+      '<p class="empty">No validated observation yet.</p>';
+    const flags = v.observation?.flags || [];
+    $("visionWarnings").innerHTML = flags.length ? `<div class="warn">Unknown / unsupported state: ${flags.map(f => safe(f.replace(/_/g, " "))).join(" · ")}</div>` : "";
+
+    if (activeTab === "vision") drawLabOverlay();
+  }
+
+  function requestLabFrame() {
+    if (!vision.video?.available) return;
+    const url = "/api/video.jpg?t=" + Date.now();
+    const img = $("labFeed");
+    img.onload = () => { labLastUrl = url; drawLabOverlay(); };
+    img.src = url;
+  }
+  setInterval(() => { if (activeTab === "vision") requestLabFrame(); }, 420);
+
+  // ----------------------------------------------------------------- overlays
+  function overlayOptions() {
+    return {
+      boxes: $("ovBoxes").checked, names: $("ovNames").checked,
+      conf: $("ovConf").checked, grid: $("ovGrid").checked,
+    };
+  }
+  document.querySelectorAll(".tg input").forEach(cb => cb.addEventListener("change", () => {
+    cb.closest(".tg").classList.toggle("on", cb.checked);
+    drawLabOverlay(); drawObsOverlay();
+  }));
+
+  function containedRect(img) {
+    const r = img.getBoundingClientRect();
+    const nw = img.naturalWidth || 513, nh = img.naturalHeight || 912;
+    const scale = Math.min(r.width / nw, r.height / nh);
+    const dw = nw * scale, dh = nh * scale;
+    return { x: (r.width - dw) / 2, y: (r.height - dh) / 2, w: dw, h: dh };
+  }
+
+  function drawEntityOverlay(ctx, rect, v, recording = false) {
+    const opts = recording ? { boxes: true, names: true, conf: false, grid: false } : overlayOptions();
+    if (!rect.w || !rect.h) return;
+    if (opts.grid) {
+      ctx.save(); ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.lineWidth = 1;
+      for (let i = 1; i < 18; i++) { const x = rect.x + rect.w * i / 18; ctx.beginPath(); ctx.moveTo(x, rect.y); ctx.lineTo(x, rect.y + rect.h); ctx.stroke(); }
+      for (let j = 1; j < 34; j++) { const y = rect.y + rect.h * j / 34; ctx.beginPath(); ctx.moveTo(rect.x, y); ctx.lineTo(rect.x + rect.w, y); ctx.stroke(); }
+      ctx.restore();
+    }
+    const units = v.units || [];
+    for (const u of units) {
+      const x = rect.x + u.nx * rect.w, y = rect.y + u.ny * rect.h;
+      const colour = u.team === 0 ? "#4d92ff" : "#ff6461";
+      ctx.save();
+      ctx.strokeStyle = colour; ctx.fillStyle = colour; ctx.lineWidth = 1.6;
+      if (opts.boxes) {
+        if (u.bbox) {
+          const bx = rect.x + u.bbox.x * rect.w, by = rect.y + u.bbox.y * rect.h;
+          const bw = u.bbox.w * rect.w, bh = u.bbox.h * rect.h;
+          ctx.strokeRect(bx, by, bw, bh);
+        } else {
+          const r = Math.max(9, rect.w * 0.028);
+          ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(x, y, 2.2, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      if (opts.names) {
+        const label = pretty(u.name) + (opts.conf ? " " + Math.round((u.confidence || 0) * 100) + "%" : "");
+        ctx.font = "600 9px Inter, system-ui";
+        const tw = ctx.measureText(label).width + 8;
+        let lx = x - tw / 2, ly = y - 22;
+        lx = Math.max(rect.x + 1, Math.min(rect.x + rect.w - tw - 1, lx));
+        ly = Math.max(rect.y + 1, ly);
+        ctx.fillStyle = "rgba(4,8,13,.82)"; ctx.fillRect(lx, ly, tw, 13);
+        ctx.strokeStyle = colour; ctx.lineWidth = 1; ctx.strokeRect(lx, ly, tw, 13);
+        ctx.fillStyle = "#f2f7ff"; ctx.fillText(label, lx + 4, ly + 9.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawLabOverlay() {
+    const img = $("labFeed"), canvas = $("labOverlay");
+    if (!img.naturalWidth) return;
+    const rect = img.getBoundingClientRect();
+    if (!rect.width) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(rect.width * dpr); canvas.height = Math.round(rect.height * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    drawEntityOverlay(ctx, containedRect(img), vision);
+  }
+
+  function drawObsOverlay() {
+    const img = $("obsFeed"), canvas = $("obsOverlay");
+    if (mode !== "observation" || !img.naturalWidth) return;
+    const r = img.getBoundingClientRect();
+    if (!r.width) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, r.width, r.height);
+    drawEntityOverlay(ctx, containedRect(img), vision);
+  }
+  $("obsFeed").addEventListener("load", () => { setTimeout(drawObsOverlay, 20); });
+  setInterval(() => {
+    if (mode === "observation" && activeTab === "watch") drawObsOverlay();
+  }, 250);
+
+  // ------------------------------------------------------------- simulator art
+  const arena = $("arena"), actx = arena.getContext("2d");
+  const W = arena.width, H = arena.height, TILE = W / 18;
+  const point = (x, y) => [(x + 0.5) * TILE, (33.5 - y) * TILE];
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { drawObsOverlay(); drawLabOverlay(); }, 80);
+  });
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+
+  function drawArena(now) {
+    const t = now / 1000;
+    actx.clearRect(0, 0, W, H);
+    const g = actx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#31541e"); g.addColorStop(.5, "#3d6324"); g.addColorStop(1, "#2d4b1b");
+    actx.fillStyle = g; actx.fillRect(0, 0, W, H);
+    for (let y = 0; y < 34; y++) for (let x = 0; x < 18; x++) {
+      const river = y === 16 || y === 17;
+      const bridge = river && ((x >= 2 && x <= 3) || (x >= 14 && x <= 15));
+      if (bridge) continue;
+      actx.fillStyle = river ? "rgba(30,170,205,.72)" : ((x + y) % 2 ? "rgba(139,186,83,.38)" : "rgba(111,157,64,.25)");
+      actx.fillRect(x * TILE, (33 - y) * TILE, TILE + .5, TILE + .5);
+    }
+    // river shimmer
+    const ry0 = (33 - 17) * TILE, rh = 2 * TILE;
+    actx.save(); actx.beginPath(); actx.rect(0, ry0, W, rh); actx.clip();
+    actx.fillStyle = "rgba(23,153,190,.65)"; actx.fillRect(0, ry0, W, rh);
+    for (let i = 0; i < 9; i++) {
+      actx.beginPath();
+      const yy = ry0 + (i + .5) * rh / 9;
+      actx.moveTo(0, yy);
+      for (let x = 0; x <= W; x += 12) actx.lineTo(x, yy + Math.sin(x / 42 + t * 1.4 + i) * 2.2);
+      actx.strokeStyle = "rgba(190,245,255,.22)"; actx.lineWidth = 1.5; actx.stroke();
+    }
+    actx.restore();
+    // bridges
+    for (const bx of [2, 14]) {
+      const x0 = bx * TILE, bw = 2 * TILE;
+      actx.fillStyle = "#a97a3d"; actx.fillRect(x0, ry0, bw, rh);
+      actx.fillStyle = "rgba(60,36,15,.35)";
+      for (let p = 0; p < 4; p++) actx.fillRect(x0, ry0 + p * rh / 4 + 2, bw, 2);
+      actx.strokeStyle = "rgba(255,226,170,.35)"; actx.strokeRect(x0 + 1, ry0 + 1, bw - 2, rh - 2);
+    }
+    // edge vignette + lane glow
+    const vg = actx.createRadialGradient(W / 2, H / 2, H * .18, W / 2, H / 2, H * .65);
+    vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.32)");
+    actx.fillStyle = vg; actx.fillRect(0, 0, W, H);
+
+    if (!simState || !simState.players) {
+      actx.fillStyle = "rgba(4,9,15,.58)"; actx.fillRect(0, 0, W, H);
+      actx.fillStyle = "#eaf3ff"; actx.textAlign = "center";
+      actx.font = "800 20px Inter, system-ui";
+      actx.fillText("ELIXIRMIND", W / 2, H / 2 - 12);
+      actx.fillStyle = "#8fa4c2"; actx.font = "500 12px Inter, system-ui";
+      actx.fillText("Neural simulator ready", W / 2, H / 2 + 10);
+      return;
+    }
+    const b = battleModel();
+    b.towers.forEach(t => drawTowerSprite(t, t.team, now));
+    const alpha = Math.min(1, (now - simReceivedAt) / 420);
+    const prev = new Map((prevSimState?.units || []).map(u => [u.id, u]));
+    const units = (simState.units || []).slice().sort((a, b2) => b2.y - a.y);
+    const labelled = new Set();
+    for (const u of units) {
+      let ux = u.x, uy = u.y;
+      const p = prev.get(u.id);
+      if (p && alpha < 1) { ux = p.x + (u.x - p.x) * alpha; uy = p.y + (u.y - p.y) * alpha; }
+      const key = u.team + "|" + u.name;
+      const first = !labelled.has(key); labelled.add(key);
+      drawUnitSprite(u, ux, uy, first, now);
+    }
+    drawDeployment(simState.decision);
+    updateFx(now);
+    if (now < introUntil) drawIntro(now);
+  }
+
+  function drawTowerSprite(t, team, now) {
+    const [cx, cy] = point(t.x, t.y);
+    const king = t.slot === 0;
+    const size = (king ? 2.65 : 2.15) * TILE;
+    const x = cx - size / 2, y = cy - size / 2;
+    const frac = Math.max(0, Math.min(1, t.hpFraction));
+    const colour = team === 0 ? "#4d92ff" : "#ff6461";
+    const dark = team === 0 ? "#173d75" : "#6b1f25";
+    const alive = frac > 0.001;
+    actx.save();
+    if (!alive) {
+      actx.globalAlpha = .85;
+      actx.fillStyle = "#3a3630";
+      for (let i = 0; i < 7; i++) {
+        const px = x + (i % 4) * size / 4, py = y + size - (i % 3) * 4 - 6;
+        actx.fillRect(px, py, 7, 5);
+      }
+      actx.globalAlpha = .25;
+      actx.fillStyle = colour; actx.fillRect(x + 4, y + size - 8, size - 8, 4);
+      actx.restore();
+      drawTowerHp(x, y, size, 0, colour, false);
+      return;
+    }
+    actx.shadowColor = "rgba(0,0,0,.55)"; actx.shadowBlur = 8; actx.shadowOffsetY = 4;
+    const base = actx.createLinearGradient(x, y, x, y + size);
+    base.addColorStop(0, team === 0 ? "#5b6f8b" : "#806064");
+    base.addColorStop(.5, team === 0 ? "#364b68" : "#573f43");
+    base.addColorStop(1, "#202a38");
+    actx.fillStyle = base;
+    roundRect(actx, x + 3, y + size * .22, size - 6, size * .78, 3); actx.fill();
+    actx.shadowBlur = 0; actx.shadowOffsetY = 0;
+    // battlements
+    for (let i = 0; i < 4; i++) {
+      actx.fillStyle = "#657a94";
+      actx.fillRect(x + 3 + i * (size - 6) / 4, y + size * .12, (size - 6) / 6, size * .16);
+    }
+    // keep
+    actx.fillStyle = dark;
+    roundRect(actx, x + size * .3, y + size * .26, size * .4, size * .52, 2); actx.fill();
+    // roof
+    actx.fillStyle = colour;
+    actx.beginPath(); actx.moveTo(x + size * .22, y + size * .3); actx.lineTo(cx, y - 2); actx.lineTo(x + size * .78, y + size * .3); actx.closePath(); actx.fill();
+    actx.fillStyle = "rgba(255,255,255,.2)";
+    actx.beginPath(); actx.moveTo(x + size * .22, y + size * .3); actx.lineTo(cx, y - 2); actx.lineTo(cx, y + size * .13); actx.closePath(); actx.fill();
+    // windows
+    actx.fillStyle = alive ? "rgba(255,224,150,.92)" : "#2b2b2b";
+    actx.fillRect(x + size * .38, y + size * .44, 4, 6);
+    actx.fillRect(x + size * .58, y + size * .44, 4, 6);
+    // crown for king
+    if (king) {
+      actx.fillStyle = "#f6c85c"; actx.font = "700 " + Math.round(size * .3) + "px serif";
+      actx.textAlign = "center"; actx.fillText("♛", cx, y + 2);
+    }
+    // damage cracks
+    if (frac < .72) {
+      actx.strokeStyle = "rgba(0,0,0,.5)"; actx.lineWidth = 1.4; actx.beginPath();
+      actx.moveTo(x + size * .25, y + size * .38); actx.lineTo(x + size * .42, y + size * .55);
+      actx.lineTo(x + size * .3, y + size * .7); actx.stroke();
+    }
+    actx.restore();
+    drawTowerHp(x, y, size, frac, colour, true);
+  }
+
+  function drawTowerHp(x, y, size, frac, colour, alive) {
+    actx.save();
+    actx.fillStyle = "rgba(3,7,12,.78)"; roundRect(actx, x - 3, y - 13, size + 6, 8, 4); actx.fill();
+    if (frac > 0) {
+      actx.fillStyle = colour;
+      roundRect(actx, x - 2, y - 12, (size + 4) * frac, 6, 3); actx.fill();
+    }
+    actx.restore();
+  }
+
+  function unitGlyph(name) {
+    const n = String(name).toLowerCase();
+    if (n.includes("hog")) return "H";
+    if (n.includes("musketeer")) return "M";
+    if (n.includes("cannon")) return "C";
+    if (n.includes("golem")) return "G";
+    if (n.includes("skeleton")) return "S";
+    if (n.includes("spirit")) return "❄";
+    if (n.includes("fireball")) return "✦";
+    if (n.includes("log")) return "L";
+    if (n.includes("knight")) return "K";
+    return (String(name)[0] || "?").toUpperCase();
+  }
+
+  function drawUnitSprite(u, ux, uy, labelled, now) {
+    const [x, y] = point(ux, uy);
+    const colour = u.team === 0 ? "#4d92ff" : "#ff6461";
+    const building = !!u.building;
+    const radius = building ? 12 : u.name && /skeleton|spirit/i.test(u.name) ? 6.5 : 8.5;
+    actx.save();
+    // spawn pulse
+    const age = now - simReceivedAt;
+    if (age < 420) {
+      actx.globalAlpha = 0.4 * (1 - age / 420);
+      actx.strokeStyle = colour; actx.lineWidth = 2.5;
+      actx.beginPath(); actx.arc(x, y, radius + 6 + age / 40, 0, Math.PI * 2); actx.stroke();
+      actx.globalAlpha = 1;
+    }
+    actx.fillStyle = "rgba(0,0,0,.32)";
+    actx.beginPath(); actx.ellipse(x, y + radius * .8, radius * .95, radius * .4, 0, 0, Math.PI * 2); actx.fill();
+    if (building) {
+      const g = actx.createLinearGradient(x - radius, y - radius, x + radius, y + radius);
+      g.addColorStop(0, "#71839a"); g.addColorStop(1, "#2c3748");
+      actx.fillStyle = g; roundRect(actx, x - radius, y - radius, radius * 2, radius * 2, 3); actx.fill();
+      actx.fillStyle = colour; actx.fillRect(x - radius, y - radius, radius * 2, 4);
+      actx.fillStyle = "#0d141e"; actx.fillRect(x - 3, y - 2, 6, 8);
+    } else if (u.spell) {
+      actx.fillStyle = "rgba(164,118,255,.35)";
+      actx.beginPath(); actx.arc(x, y, radius + 5, 0, Math.PI * 2); actx.fill();
+      actx.fillStyle = "#d4b7ff"; actx.beginPath(); actx.arc(x, y, radius * .6, 0, Math.PI * 2); actx.fill();
+    } else {
+      const g = actx.createRadialGradient(x - radius * .3, y - radius * .4, 1, x, y, radius * 1.2);
+      g.addColorStop(0, u.team === 0 ? "#a8cbff" : "#ffb3b0");
+      g.addColorStop(.55, colour); g.addColorStop(1, u.team === 0 ? "#1e4f9b" : "#8c2528");
+      actx.fillStyle = g;
+      actx.beginPath(); actx.arc(x, y, radius, 0, Math.PI * 2); actx.fill();
+      actx.strokeStyle = "rgba(255,255,255,.72)"; actx.lineWidth = 1.3; actx.stroke();
+      actx.fillStyle = "#0a1220"; actx.font = `800 ${Math.round(radius * 1.05)}px Inter, system-ui`;
+      actx.textAlign = "center"; actx.fillText(unitGlyph(u.name), x, y + radius * .38);
+      // weapon
+      actx.strokeStyle = "rgba(245,235,210,.8)"; actx.lineWidth = 1.6;
+      if (/musketeer|archer|wizard/i.test(u.name)) {
+        actx.beginPath(); actx.arc(x + radius * .85, y, radius * .5, -1.2, 1.2); actx.stroke();
+      } else if (/knight|pekka|giant|golem/i.test(u.name)) {
+        actx.fillStyle = "rgba(210,220,235,.55)";
+        actx.fillRect(x - radius * .95, y - radius * .1, 3, radius * 1.1);
+      }
+    }
+    // health bar
+    if (u.hp != null && !building) {
+      const frac = Math.max(0, Math.min(1, u.hp / 900));
+      if (frac < .999) {
+        actx.fillStyle = "rgba(3,7,12,.8)"; actx.fillRect(x - 11, y - radius - 7, 22, 3.5);
+        actx.fillStyle = u.team === 0 ? "#7fc0ff" : "#ff8f8b";
+        actx.fillRect(x - 10.5, y - radius - 6.5, 21 * frac, 2.5);
+      }
+    }
+    if (labelled) {
+      const label = pretty(u.name);
+      actx.font = "600 8.5px Inter, system-ui"; actx.textAlign = "center";
+      actx.strokeStyle = "rgba(4,8,13,.8)"; actx.lineWidth = 2.4;
+      actx.strokeText(label, x, y - radius - 11, 72);
+      actx.fillStyle = "#eef5ff"; actx.fillText(label, x, y - radius - 11, 72);
+    }
+    actx.restore();
+  }
+
+  function drawDeployment(d) {
+    if (!d || d.wait) return;
+    const [x, y] = point(d.x, d.y);
+    const colour = d.accepted ? "#ffd968" : "#ff8d88";
+    actx.save(); actx.strokeStyle = colour; actx.lineWidth = 2.2;
+    actx.beginPath(); actx.arc(x, y, 12 + Math.sin(performance.now() / 240) * 2, 0, Math.PI * 2); actx.stroke();
+    actx.beginPath();
+    actx.moveTo(x - 17, y); actx.lineTo(x + 17, y); actx.moveTo(x, y - 17); actx.lineTo(x, y + 17); actx.stroke();
+    const label = (d.accepted ? "" : "✕ ") + d.cardName;
+    actx.font = "700 9.5px Inter, system-ui"; actx.textAlign = "center";
+    const w = actx.measureText(label).width + 12;
+    actx.fillStyle = "rgba(4,8,13,.86)"; roundRect(actx, x - w / 2, y + 18, w, 16, 4); actx.fill();
+    actx.fillStyle = colour; actx.fillText(label, x, y + 30);
+    actx.restore();
+  }
+
+  function drawIntro(now) {
+    const left = introUntil - now;
+    const alpha = Math.min(1, left / 500);
+    actx.save(); actx.globalAlpha = alpha;
+    actx.fillStyle = "rgba(3,7,12,.55)"; actx.fillRect(0, H * .38, W, 84);
+    actx.textAlign = "center"; actx.fillStyle = "#f2f7ff";
+    actx.font = "900 22px Inter, system-ui"; actx.fillText("BATTLE START", W / 2, H * .38 + 34);
+    actx.fillStyle = "#8fb0d8"; actx.font = "600 11px Inter, system-ui";
+    actx.fillText("EPOCH 250 · NEURAL POLICY", W / 2, H * .38 + 54);
+    actx.restore();
+  }
+
+  function updateFx(now) {
+    fx = fx.filter(p => p.life > 0);
+    for (const p of fx) {
+      p.x += p.vx; p.y += p.vy; p.vy += .03; p.life -= .022;
+      actx.globalAlpha = Math.max(0, p.life);
+      actx.fillStyle = p.kind === "damage" ? "#ffd28a" : "#c9b6ff";
+      actx.fillRect(p.x, p.y, 2.2, 2.2);
+    }
+    actx.globalAlpha = 1;
+    if (now < confettiUntil) {
+      if (!fx.some(p => p.kind === "confetti")) {
+        for (let i = 0; i < 70; i++) fx.push({x: W / 2 + (Math.random()-.5)*W, y: H*.3, vx:(Math.random()-.5)*2.4, vy:-Math.random()*3.2, life:1.8, max:1.8, kind:"confetti", colour:["#f6c85c","#4d92ff","#a476ff","#3cdda0"][i%4]});
+      }
+      for (const p of fx.filter(p => p.kind === "confetti")) {
+        p.x += p.vx; p.y += p.vy; p.vy += .05; p.life -= .012;
+        actx.globalAlpha = Math.max(0, Math.min(1, p.life));
+        actx.fillStyle = p.colour || "#f6c85c";
+        actx.fillRect(p.x, p.y, 4, 3);
+      }
+      actx.globalAlpha = 1;
+    }
+  }
+
+  function clockText(seconds) {
+    if (seconds == null) return "3:00";
+    const s = Math.max(0, Math.round(seconds));
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  }
+
+  function frameLoop(now) {
+    if (mode === "simulator") drawArena(now);
+    requestAnimationFrame(frameLoop);
+  }
+  requestAnimationFrame(frameLoop);
+
+  // ---------------------------------------------------------------- replays
+  function archiveMatch(match) {
+    if (!match || !match.result || !match.runId) return;
+    const key = match.runId + "|" + match.result + "|" + match.stats?.decisions;
+    if (archivedRuns.has(key)) return;
+    archivedRuns.add(key);
+    let log = [];
+    try { log = JSON.parse(localStorage.getItem(MATCH_KEY) || "[]"); } catch {}
+    if (log.some(x => x.key === key)) return;
+    log.unshift({
+      key, date: new Date().toLocaleString(), result: match.result,
+      checkpoint: match.setup?.checkpoint || "epoch_250.pt",
+      opponent: match.setup?.opponent || "—",
+      decisions: match.stats?.decisions || 0,
+      deployments: match.stats?.deployments || 0,
+      rejected: match.stats?.rejected || 0,
+      latency: match.stats?.medianLatencyMs,
+    });
+    try { localStorage.setItem(MATCH_KEY, JSON.stringify(log.slice(0, 12))); } catch {}
+    renderMatchLog();
+  }
+  function renderMatchLog() {
+    let log = [];
+    try { log = JSON.parse(localStorage.getItem(MATCH_KEY) || "[]"); } catch {}
+    $("matchLog").innerHTML = log.length ? `<table><thead><tr><th>When</th><th>Result</th><th>Dec.</th><th>Plays</th><th>ms</th></tr></thead><tbody>${log.map(m => `<tr><td>${safe(m.date)}</td><td>${safe(m.result)}</td><td>${m.decisions}</td><td>${m.deployments}</td><td>${fmt(m.latency, 1)}</td></tr>`).join("")}</tbody></table>` : '<p class="empty">No completed simulator matches yet.</p>';
+    archivedRuns = new Set(log.map(m => m.key));
+  }
+
+  function renderRecordings() {
+    const host = $("recordingList");
+    if (!browserRecordings.length) {
+      host.innerHTML = '<div class="drop">No browser recording yet. Press Record while watching.</div>';
+      return;
+    }
+    host.innerHTML = browserRecordings.map((r, i) => `
+      <div class="recording">
+        <video src="${r.url}" controls playsinline></video>
+        <div class="rec-body">
+          <h3>${r.mode === "simulator" ? "Simulator" : "Observation"} · ${safe(r.result || "recorded")}</h3>
+          <div class="rec-meta">${safe(r.date)} · ${fmt(r.duration, 1)} s · WebM · ${(r.size / 1048576).toFixed(1)} MB · ${r.decisions} decision events</div>
+          <input class="seek" type="range" min="0" max="${Math.max(0.1, r.duration)}" step="0.1" value="0" data-seek="${i}">
+          <div class="event-list">${(r.events || []).slice(-8).map(e => `<div class="event"><time>${fmt(e.t, 1)}s</time><span>${safe(e.card)}${e.tile ? " → (" + e.tile.map(v => Number(v).toFixed(0)).join(", ") + ")" : ""}${e.shadow ? " · shadow" : ""}</span></div>`).join("") || '<span class="empty" style="padding:0">No decision events captured.</span>'}</div>
+          <div class="rec-actions">
+            <a class="btn sm" href="${r.url}" download="elixirmind-${r.id}.webm">↓ Download WebM</a>
+            <button class="btn sm" data-log="${i}">↓ Decision log</button>
+          </div>
+        </div>
+      </div>`).join("");
+    host.querySelectorAll("[data-seek]").forEach(seek => {
+      const rec = browserRecordings[Number(seek.dataset.seek)];
+      const video = seek.closest(".recording").querySelector("video");
+      seek.addEventListener("input", () => { if (video) video.currentTime = Number(seek.value); });
+      if (video) video.addEventListener("timeupdate", () => { seek.value = video.currentTime; });
+    });
+    host.querySelectorAll("[data-log]").forEach(btn => btn.addEventListener("click", () => {
+      const r = browserRecordings[Number(btn.dataset.log)];
+      const blob = new Blob([JSON.stringify({mode: r.mode, date: r.date, duration: r.duration,
+        checkpoint: r.checkpoint, result: r.result, events: r.events}, null, 2)], {type:"application/json"});
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = "elixirmind-" + r.id + "-decisions.json"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }));
+  }
+
+  // ------------------------------------------------------------------ boot
+  async function poll() {
+    try {
+      const next = await api("/api/state");
+      connected = true;
+      render(next);
+      $("connDot").classList.remove("error");
+    } catch (err) {
+      connected = false;
+      $("connDot").className = "dot error";
+      $("connText").textContent = "DISCONNECTED · " + err.message;
+    }
+    setTimeout(poll, 180);
+  }
+  applySettingsToForm(vision.config || {});
+  loadSources();
+  renderMatchLog();
+  setMode("simulator");
+  poll();
+})();
+</script>
+</body>
+</html>

@@ -129,6 +129,15 @@ def test_a_class_flip_on_a_tracked_body_is_not_a_second_deployment():
     assert found[0].unit_name == "hog_rider"
 
 
+def test_deployment_tick_and_timestamp_both_reference_first_sighting():
+    detector = OpponentPlacementDetector()
+    detector.step([], tick=0, frame_index=0, wall_time_ms=120)
+    body = [unit("hog_rider", 4, 20, card_id=15)]
+    assert not detector.step(body, tick=5, frame_index=1, wall_time_ms=620)
+    event, = detector.step(body, tick=10, frame_index=2, wall_time_ms=1120)
+    assert (event.tick, event.wall_time_ms) == (5, 620)
+
+
 # --- multi-body cards ---
 
 

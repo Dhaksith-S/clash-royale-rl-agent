@@ -105,6 +105,7 @@ class UnitTrack:
     last_tick: int = 0
     first_frame: int = 0
     last_frame: int = 0
+    first_wall_time_ms: float | None = None
 
     hits: int = 0
     misses: int = 0
@@ -287,7 +288,7 @@ class UnitTracker:
         for di, unit in enumerate(detections):
             if di in used_detections:
                 continue
-            track = self._spawn(unit, tick, frame_index)
+            track = self._spawn(unit, tick, frame_index, wall_time_ms)
             self._tracks.append(track)
             if track.confirmed and not track.baseline:
                 new_tracks.append(track)
@@ -323,7 +324,7 @@ class UnitTracker:
 
     # --- internals ---
 
-    def _spawn(self, unit, tick: int, frame_index: int) -> UnitTrack:
+    def _spawn(self, unit, tick: int, frame_index: int, wall_time_ms: float) -> UnitTrack:
         track = UnitTrack(
             track_id=self._next_id,
             card_sim_id=int(getattr(unit, "card_sim_id", -1)),
@@ -337,6 +338,7 @@ class UnitTracker:
             last_tick=tick,
             first_frame=frame_index,
             last_frame=frame_index,
+            first_wall_time_ms=wall_time_ms,
             hits=1,
             confidence=float(getattr(unit, "confidence", 1.0)),
             team_from_badge=getattr(unit, "team_from_badge", None),
@@ -429,6 +431,8 @@ def group_deployments(tracks, *, tick: int, wall_time_ms: float = 0.0,
                 continue
             if other.unit_name != track.unit_name:
                 continue
+            if other.badge_contradicts or other.confidence < min_confidence:
+                continue
             if abs(other.first_tick - track.first_tick) > window_ticks:
                 continue
             if _distance(track.spawn_x, track.spawn_y,
@@ -439,6 +443,7 @@ def group_deployments(tracks, *, tick: int, wall_time_ms: float = 0.0,
 
         xs = [m.spawn_x for m in members]
         ys = [m.spawn_y for m in members]
+        first = min(members, key=lambda member: (member.first_tick, member.first_frame))
         groups.append(DeploymentGroup(
             card_sim_id=track.card_sim_id,
             unit_name=track.unit_name,
@@ -446,10 +451,10 @@ def group_deployments(tracks, *, tick: int, wall_time_ms: float = 0.0,
             # The FIRST sighting, not the confirmation frame: a deployment is
             # only confirmed on its second observation, so stamping the event
             # with `tick` would report every card ~one sample interval late --
-            # and the sample interval at 1 Hz is 100 ticks. Timing resolution
+            # and the sample interval at 1 Hz is 10 ticks. Timing resolution
             # is therefore the capture interval, stated rather than hidden.
-            tick=min(m.first_tick for m in members),
-            wall_time_ms=wall_time_ms,
+            tick=first.first_tick,
+            wall_time_ms=(wall_time_ms if first.first_wall_time_ms is None else first.first_wall_time_ms),
             tile_x=int(round(sum(xs) / len(xs))),
             tile_y=int(round(sum(ys) / len(ys))),
             bodies=len(members),

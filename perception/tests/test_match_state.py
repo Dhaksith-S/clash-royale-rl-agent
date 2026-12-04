@@ -74,6 +74,25 @@ def test_counts_two_separate_matches():
     assert state.matches_seen == 2
 
 
+def test_result_screen_separates_two_matches_without_lobby_frames():
+    state = MatchState()
+    seen = []
+    state.on_change(seen.append)
+    feed(state, ["in_game", "in_game", "end_of_game", "in_game", "in_game"])
+    assert seen == [True, False, True]
+    assert state.matches_seen == 2
+
+
+def test_capture_gap_disarms_gate_and_requires_two_new_arena_frames():
+    state = MatchState()
+    assert not state.update("in_game", 1000)
+    assert state.update("in_game", 1500)
+    assert state.update("in_game", 2000)
+    assert not state.update("in_game", 8500)
+    assert state.update("in_game", 9000)
+    assert state.matches_seen == 2
+
+
 def test_kept_fraction_reports_what_was_skipped():
     state = MatchState(enter_hold=1, exit_hold=1)
     feed(state, ["lobby"] * 5 + ["in_game"] * 5)

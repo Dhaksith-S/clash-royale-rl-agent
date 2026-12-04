@@ -21,7 +21,10 @@ import datetime
 import json
 import math
 import os
+import statistics
 import sys
+import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -34,6 +37,7 @@ import python_ai  # noqa: E402,F401
 
 import clash_royale_env  # noqa: E402
 from python_ai.deck import SHIPPED_DECK  # noqa: E402
+from python_ai.eval.match_outcome import score_from_towers  # noqa: E402
 from python_ai.models.policy_io import LSTM_HIDDEN, load_net  # noqa: E402
 from python_ai.rl.replay import annotate_replay_with_agent_info  # noqa: E402
 from python_ai.search.search import greedy_from_logits, policy_head  # noqa: E402
@@ -86,7 +90,7 @@ def resolve_opponent(spec):
 
 
 @torch.no_grad()
-def play(net, env, device, max_steps):
+def play(net, env, device, max_steps, *, on_board=None, step_seconds=0.0):
     hidden = (torch.zeros(1, LSTM_HIDDEN, device=device),
               torch.zeros(1, LSTM_HIDDEN, device=device))
     obs = env.get_observation_for_team(0)
@@ -94,36 +98,81 @@ def play(net, env, device, max_steps):
     reward, steps, done = 0.0, 0, False
 
     while not done and steps < max_steps:
+        started = time.perf_counter()
         obs_t = torch.tensor(np.asarray(obs, dtype=np.float32),
                              device=device).unsqueeze(0)
         card_logits, card_embeds, spatial_map, value, hidden_next = policy_head(
             net, obs_t, hidden)
         action = greedy_from_logits(net, obs_t, card_logits, card_embeds,
                                     spatial_map, hidden_next)
+        inference_ms = (time.perf_counter() - started) * 1000.0
 
         # Read the hand before stepping: playing cycles a new card into the slot.
         hand = list(env.get_hand())
         idx = int(action[0])
         card_id = hand[idx] if idx < len(hand) else -1
-        decisions.append({
+        decision = {
+            "tick": env.get_current_tick(),
             "stateValue": float(value.item()),
             "actionCardId": int(card_id),
             "actionX": float(action[1]),
             "actionY": float(action[2]),
-        })
+            "inferenceMs": round(inference_ms, 3),
+        }
+        decisions.append(decision)
         hidden = hidden_next
         previous_play = env.get_last_played_tick(0, card_id) if card_id != -1 else None
         result = env.step(idx, float(action[1]), float(action[2]), SKIP)
-        if card_id != -1 and env.get_last_played_tick(0, card_id) != previous_play:
+        accepted = card_id != -1 and env.get_last_played_tick(0, card_id) != previous_play
+        decision["actionAccepted"] = accepted
+        if accepted:
             plays.append(steps)
         obs = result.observation
         reward = float(result.reward)
         done = bool(result.done)
         steps += 1
+        if on_board is not None:
+            on_board(decision, done)
+        if step_seconds and not done:
+            time.sleep(max(0.0, step_seconds - (time.perf_counter() - started)))
 
     if not done:
         raise RuntimeError("simulator did not finish within the decision budget")
     return reward, steps, decisions, plays
+
+
+def write_live_board(path, env, setup, max_ticks, decision, done):
+    units = [
+        {"id": unit.id, "name": unit.name, "team": unit.team,
+         "x": unit.x, "y": unit.y, "hp": unit.hp, "tower": unit.tower,
+         "building": unit.building}
+        for unit in env.get_units()
+    ]
+    players = [
+        {"hand": [card_name(card) for card in env.get_hand_for_team(team)],
+         "elixir": env.get_elixir_for_team(team),
+         "towers": [env.get_tower_hp(team, slot) for slot in range(3)]}
+        for team in (0, 1)
+    ]
+    summary = None if not done else {0.0: "Red wins", 0.5: "Draw", 1.0: "Blue wins"}[
+        score_from_towers(env)]
+    board = {"setup": setup, "tick": env.get_current_tick(), "max_ticks": max_ticks,
+             "units": units, "players": players, "decision": decision,
+             "result": summary}
+    if decision is not None:
+        board["decision"] = dict(decision, cardName=card_name(decision["actionCardId"])
+                                 if decision["actionCardId"] >= 0 else "Wait")
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(board, allow_nan=False), encoding="utf-8")
+    # A Windows file server may momentarily hold the previous snapshot open.
+    for attempt in range(5):
+        try:
+            temporary.replace(path)
+            break
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.01)
 
 
 def main():
@@ -136,9 +185,17 @@ def main():
     ap.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     ap.add_argument("--out", default=None,
                     help="output JSON; default replays/demo_<checkpoint>_<deck>.json")
+    ap.add_argument("--live-state", type=Path,
+                    help="atomically publish local simulator snapshots while the match runs")
+    ap.add_argument("--step-seconds", type=float, default=0.0,
+                    help="minimum wall-clock pace per simulator decision in live mode")
     args = ap.parse_args()
     if args.max_ticks < 1 or args.seed < 0:
         ap.error("--max-ticks must be positive and --seed nonnegative")
+    if not math.isfinite(args.step_seconds) or not 0 <= args.step_seconds <= 2:
+        ap.error("--step-seconds must be between 0 and 2")
+    if args.step_seconds and not args.live_state:
+        ap.error("--step-seconds requires --live-state")
 
     # Lightweight by default: training may hold the GPU and 8 CPU workers.
     if args.device == "cpu":
@@ -162,7 +219,22 @@ def main():
     env.seed(args.seed)
     env.reset()
 
-    reward, steps, decisions, plays = play(net, env, device, math.ceil(args.max_ticks / SKIP))
+    meta = checkpoint_meta(ckpt_path)
+    publish = None
+    if args.live_state is not None:
+        if args.live_state.exists():
+            ap.error("--live-state must point to a new output")
+        args.live_state.parent.mkdir(parents=True, exist_ok=True)
+        setup = {"checkpoint": os.path.basename(ckpt_path), "epoch": meta.get("epoch"),
+                 "opponent": opp_name, "opponent_deck": [card_name(c) for c in opp_deck],
+                 "seed": args.seed, "device": args.device}
+
+        def publish(decision, done):
+            write_live_board(args.live_state, env, setup, args.max_ticks, decision, done)
+
+        publish(None, False)
+    reward, steps, decisions, plays = play(net, env, device, math.ceil(args.max_ticks / SKIP),
+                                          on_board=publish, step_seconds=args.step_seconds)
 
     out = args.out
     if not out:
@@ -177,6 +249,12 @@ def main():
 
     with open(out, "r", encoding="utf-8") as fh:
         blob = json.load(fh)
+    for tick in blob["ticks"]:
+        if not decisions or "actionCardId" not in tick:
+            continue
+        decision = decisions[min(tick["tick"] // SKIP, len(decisions) - 1)]
+        tick["inferenceMs"] = decision["inferenceMs"]
+        tick["actionAccepted"] = decision["actionAccepted"]
 
     result = blob.get("result", {})
     loser = result.get("loserTeam", None)
@@ -193,7 +271,7 @@ def main():
         "kind": "simulator replay",
         "note": "Playback of a completed local simulator match; not live capture.",
         "checkpoint_name": os.path.basename(ckpt_path),
-        "checkpoint_meta": checkpoint_meta(ckpt_path),
+        "checkpoint_meta": meta,
         "agent_deck": [{"id": c, "name": card_name(c)} for c in SHIPPED_DECK],
         "opponent_name": opp_name,
         "opponent_archetype": archetype,
@@ -203,6 +281,9 @@ def main():
         "decisions": len(decisions),
         "card_attempts": sum(d["actionCardId"] != -1 for d in decisions),
         "agent_plays": len(plays),
+        "inference": {"device": args.device, "n": len(decisions),
+                      "median_ms": round(statistics.median(d["inferenceMs"] for d in decisions), 3),
+                      "p95_ms": round(float(np.percentile([d["inferenceMs"] for d in decisions], 95)), 3)},
         "outcome": outcome,
         "result": result,
         "episode_reward": reward,

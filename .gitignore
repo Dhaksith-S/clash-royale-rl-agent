@@ -504,3 +504,5 @@ __pycache__/
 !/submission/logs/progress.jsonl
 !/submission/logs/progress_summary.csv
 !/submission/screenshots/*.png
+/perception/models/external/**/*.onnx
+/perception/models/external/**/*.npz

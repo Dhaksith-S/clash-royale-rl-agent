@@ -12,12 +12,13 @@ and why this class does not probe timing as VideoSource does.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Iterator
 
 import cv2
 
-from capture.source import Frame, FrameSource
+from capture.source import Frame, FrameSource, sample_timed
 
 _EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
 
@@ -43,7 +44,7 @@ class FrameDirSource(FrameSource):
             )
 
         self._fps = float(fps)
-        if self._fps <= 0:
+        if not math.isfinite(self._fps) or self._fps <= 0:
             raise ValueError(f"fps must be positive, got {fps!r}")
 
         probe = cv2.imread(str(self.paths[0]), cv2.IMREAD_COLOR)
@@ -64,8 +65,16 @@ class FrameDirSource(FrameSource):
         return len(self.paths)
 
     def __iter__(self) -> Iterator[Frame]:
+        yield from self._decode(enumerate(self.paths))
+
+    def sample_every(self, target_fps: float) -> Iterator[Frame]:
         interval_ms = 1000.0 / self._fps
-        for index, path in enumerate(self.paths):
+        yield from self._decode(sample_timed(enumerate(self.paths),
+                                             lambda item: item[0] * interval_ms, target_fps))
+
+    def _decode(self, records) -> Iterator[Frame]:
+        interval_ms = 1000.0 / self._fps
+        for index, path in records:
             image = cv2.imread(str(path), cv2.IMREAD_COLOR)
             if image is None:
                 raise RuntimeError(f"could not decode {path}")
@@ -108,6 +117,14 @@ class RecordingSource(FrameSource):
         self.rows = manifest["frames"]
         if not self.rows:
             raise ValueError(f"manifest in {self.directory} lists no frames")
+        last_index, last_ms = -1, float("-inf")
+        for row in self.rows:
+            index, stamp = int(row["index"]), float(row["wall_time_ms"])
+            file = row["file"]
+            if (index <= last_index or not math.isfinite(stamp) or stamp <= last_ms
+                    or not file or Path(file).name != file):
+                raise ValueError(f"invalid or out-of-order recording entry at frame {index}")
+            last_index, last_ms = index, stamp
 
         self._achieved_fps = float(manifest.get("achieved_fps") or 0.0)
         probe = cv2.imread(str(self.directory / self.rows[0]["file"]),
@@ -132,7 +149,14 @@ class RecordingSource(FrameSource):
         return len(self.rows)
 
     def __iter__(self) -> Iterator[Frame]:
-        for row in self.rows:
+        yield from self._decode(self.rows)
+
+    def sample_every(self, target_fps: float) -> Iterator[Frame]:
+        yield from self._decode(sample_timed(self.rows,
+                                             lambda row: float(row["wall_time_ms"]), target_fps))
+
+    def _decode(self, rows) -> Iterator[Frame]:
+        for row in rows:
             path = self.directory / row["file"]
             image = cv2.imread(str(path), cv2.IMREAD_COLOR)
             if image is None:

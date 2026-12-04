@@ -66,11 +66,12 @@ class AdapterReport:
     not_board_presence: int = 0
     side_disagreements: int = 0
     hp_measured: int = 0
+    overlapping: int = 0
 
     @property
     def kept(self) -> int:
         return (self.detections - self.off_board - self.unmapped
-                - self.not_board_presence)
+                - self.not_board_presence - self.overlapping)
 
 
 def to_engine_tile(tile_x: int, tile_y: int) -> tuple[int, int]:
@@ -78,6 +79,16 @@ def to_engine_tile(tile_x: int, tile_y: int) -> tuple[int, int]:
     moves. A named function so the offset has one definition.
     """
     return tile_x, tile_y + TILE_Y_OFFSET
+
+
+def _box_overlap(a, b) -> float:
+    shared = (max(0, min(a[2], b[2]) - max(a[0], b[0]))
+              * max(0, min(a[3], b[3]) - max(a[1], b[1])))
+    if shared <= 0:
+        return 0.0
+    area_a = (a[2] - a[0]) * (a[3] - a[1])
+    area_b = (b[2] - b[0]) * (b[3] - b[1])
+    return shared / (area_a + area_b - shared)
 
 
 def build_game_state(
@@ -134,16 +145,38 @@ def build_game_state(
             # isTargetable()), so it must not reach the spatial channels.
             not_presence += 1
             continue
-        left, top, right, bottom = pos.bbox
-        kept.append((team, unit, (left * sx, top * sy, right * sx, bottom * sy)))
+        bbox = None
+        if pos.bbox is not None:
+            left, top, right, bottom = pos.bbox
+            bbox = (left * sx, top * sy, right * sx, bottom * sy)
+        kept.append((team, unit, bbox))
+
+    # Near-identical boxes on one tile can be rival class predictions on one
+    # body. A lower IoU threshold would also discard overlapping swarm units.
+    unique = []
+    for index, (_, unit, bbox) in sorted(enumerate(kept), key=lambda item: -item[1][1].position.conf):
+        tile = (unit.position.tile_x, unit.position.tile_y)
+        if bbox is not None and any(other_box is not None
+               and tile == (other.position.tile_x, other.position.tile_y)
+               and _box_overlap(bbox, other_box) >= 0.8
+               for _, other, other_box in unique):
+            continue
+        unique.append((index, unit, bbox))
+    overlapping = len(kept) - len(unique)
+    kept = [kept[index] for index, _, _ in sorted(unique)]
 
     # Badges are scanned once per frame and assigned to all units at once, so
     # two units cannot claim the same badge.
-    badges = find_badges(arr)
-    matched = match_badges(badges, [k[2] for k in kept], scale)
+    box_indices = [i for i, (_, _, bbox) in enumerate(kept) if bbox is not None]
+    matched = {}
+    if box_indices:
+        badges = find_badges(arr)
+        matched = dict(zip(box_indices, match_badges(
+            badges, [kept[i][2] for i in box_indices], scale)))
 
     units = []
-    for (team, unit, _bbox), badge in zip(kept, matched):
+    for i, (team, unit, _bbox) in enumerate(kept):
+        badge = matched.get(i)
         name = unit.unit.name
         try:
             card_id = card_id_for(name)
@@ -180,6 +213,8 @@ def build_game_state(
         flags.append("side_disagreement")
     if off_board:
         flags.append("off_board_detections")
+    if overlapping:
+        flags.append("overlapping_units_suppressed")
     if unmapped:
         flags.append("unmapped_unit")
 
@@ -204,7 +239,7 @@ def build_game_state(
     report = AdapterReport(
         detections=detections, off_board=off_board, unmapped=unmapped,
         not_board_presence=not_presence, side_disagreements=disagreements,
-        hp_measured=measured,
+        hp_measured=measured, overlapping=overlapping,
     )
     return game_state, report
 

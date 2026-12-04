@@ -10,13 +10,17 @@ param(
     [ValidateRange(0, 2147483000)] [int]$Seed,
     [ValidateRange(1024, 65534)] [int]$Port = 8765,
     [string]$Frames = "",
+    [ValidateSet("original", "pbatch", "auto", "yolo-v8", "yolo-v9")]
+    [string]$Detector = "auto",
     [string]$Evidence = "submission\evidence\dashboard_data.json",
     [switch]$Smoke,
+    [switch]$Live,
+    [ValidateRange(0, 2)] [double]$StepSeconds = 0.15,
     [switch]$NoOpen
 )
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
-$live = ".\perception\.venv\Scripts\python.exe"
+$perceptionPython = ".\perception\.venv\Scripts\python.exe"
 $train = ".\python_ai\venv\Scripts\python.exe"
 $original = "integration\checkpoints\epoch_250.pt"
 if (-not (Test-Path -LiteralPath $original)) { $original = "submission\checkpoints\epoch_250.pt" }
@@ -83,16 +87,16 @@ function Open-Web([string]$Page) {
 switch ($Mode) {
     1 {
         $path = if ($Checkpoint.Count) { Resolve-Checkpoint } else { "" }
-        & .\record_battle.ps1 -Model $Model -Checkpoint $path -Window $Window -Seconds $Seconds
+        & .\record_battle.ps1 -Model $Model -Checkpoint $path -Window $Window -Seconds $Seconds -Detector $Detector
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     { $_ -in 2, 3 } {
         $output = Join-Path $work ("analysis_" + (Get-Date -Format "yyyyMMdd_HHmmss_fff"))
-        $options = @("-u", "perception\live\mvp_loop.py", "--until-eof", "--debug-dir", $output)
+        $options = @("-u", "perception\live\mvp_loop.py", "--until-eof", "--debug-dir", $output, "--detector", $Detector)
         if (-not $Frames) {
             $Frames = Join-Path $work "fixture"
             if (-not (Test-Path -LiteralPath (Join-Path $Frames "f035.jpg"))) {
-                Run-Python $live @("perception\tools\make_temporal_fixture.py", "--frame",
+                Run-Python $perceptionPython @("perception\tools\make_temporal_fixture.py", "--frame",
                     "perception\tests\assets\tower_numerals_2030_549x976.jpg", "--out", $Frames,
                     "--reveal-at", "12", "--frames", "36")
             }
@@ -103,7 +107,7 @@ switch ($Mode) {
         }
         $options += @("--frames", $Frames)
         if ($Mode -eq 3) { $options += @("--policy", "checkpoint", "--ckpt", (Resolve-Checkpoint)) }
-        Run-Python $live $options
+        Run-Python $perceptionPython $options
     }
     4 {
         Run-Python $train @("python_ai\train_hackathon.py", "--device", "cpu", "--evaluate", (Resolve-Checkpoint))
@@ -133,22 +137,35 @@ switch ($Mode) {
         Copy-Item -LiteralPath "web\viewer.html" -Destination (Join-Path $viewer "viewer.html")
         $stem = [IO.Path]::GetFileNameWithoutExtension($path) -replace '[^a-zA-Z0-9_-]', '_'
         $replay = "demo_{0}_{1}_seed{2}.json" -f $stem, $OppDeck, $Seed
-        Run-Python $train @("python_ai\tools\demo_match.py", "--checkpoint", $path, "--opp-deck",
+        $matchArgs = @("python_ai\tools\demo_match.py", "--checkpoint", $path, "--opp-deck",
             $OppDeck, "--seed", "$Seed", "--device", "cpu", "--out", (Join-Path $web $replay))
-        Open-Web "web/viewer.html?replay=$([uri]::EscapeDataString("../$replay"))&autoplay=1"
+        if ($Live) {
+            $id = Get-Date -Format "yyyyMMdd_HHmmss_fff"
+            $stream = Join-Path $web "live\$id\state.json"
+            Copy-Item -LiteralPath "web\live_simulator.html" -Destination $viewer
+            Open-Web "web/live_simulator.html?run=$id"
+            $matchArgs += @("--live-state", $stream, "--step-seconds",
+                $StepSeconds.ToString([Globalization.CultureInfo]::InvariantCulture))
+        }
+        Run-Python $train $matchArgs
+        if (-not $Live) {
+            Open-Web "web/viewer.html?replay=$([uri]::EscapeDataString("../$replay"))&autoplay=1"
+        }
     }
     8 { Run-Python $train @("python_ai\tools\compare_checkpoints.py") }
     9 {
         Require-File $original
         if (-not $PSBoundParameters.ContainsKey("Seed")) {
-            $Seed = if ($Smoke) { 20261204 } else { 20261205 }
+            $Seed = if ($Smoke) { 20261130 } else { 20261206 }
         }
         $paths = @($original) + $Checkpoint
         foreach ($path in $paths) { Require-File $path }
         if (-not $Smoke -and $paths.Count -lt 2) {
             throw "Pass a validation-shortlisted candidate with -Checkpoint for the paired final evaluation."
         }
-        $evaluationDir = if ($Smoke) { Join-Path $work "evaluator-smoke" } else { "integration\eval\final" }
+        $evaluationDir = if ($Smoke) {
+            Join-Path $work ("evaluator-smoke_" + (Get-Date -Format "yyyyMMdd_HHmmss_fff"))
+        } else { "integration\eval\final" }
         $options = @("python_ai\tools\evaluate_final.py", "--episodes", "$EvalEpisodes",
             "--seed", "$Seed", "--out-dir", $evaluationDir, "--checkpoints") + $paths
         if ($Smoke) { $options += "--smoke" }

@@ -47,6 +47,7 @@ class _Box:
     name: str
     confidence: float
     rect: tuple[int, int, int, int]
+    point: bool = False
 
 
 def _boxes(state, width: int, height: int) -> list[_Box]:
@@ -62,13 +63,19 @@ def _boxes(state, width: int, height: int) -> list[_Box]:
     for team, units in ((0, getattr(state, "allies", ())),
                         (1, getattr(state, "enemies", ()))):
         for unit in units:
-            left, top, right, bottom = unit.position.bbox
+            bbox = unit.position.bbox
+            if bbox is None:
+                x, y = unit.position.foot
+                rect = (round(x * sx) - 5, round(y * sy) - 5,
+                        round(x * sx) + 5, round(y * sy) + 5)
+            else:
+                left, top, right, bottom = bbox
+                rect = (int(left * sx), int(top * sy), int(right * sx), int(bottom * sy))
             out.append(_Box(
                 team=team,
                 name=str(getattr(unit.unit, "name", "?")),
                 confidence=float(getattr(unit.position, "conf", 0.0)),
-                rect=(int(left * sx), int(top * sy),
-                      int(right * sx), int(bottom * sy)),
+                rect=rect, point=bbox is None,
             ))
     return out
 
@@ -79,7 +86,8 @@ def annotate(frame_rgb: np.ndarray, state) -> np.ndarray:
     draw = ImageDraw.Draw(image)
     for box in _boxes(state, image.width, image.height):
         colour = ALLY_COLOUR if box.team == 0 else ENEMY_COLOUR
-        draw.rectangle(box.rect, outline=colour, width=2)
+        shape = draw.ellipse if box.point else draw.rectangle
+        shape(box.rect, outline=colour, width=2)
         label = f"{box.name} {box.confidence:.2f}"
         x, y = box.rect[0], max(0, box.rect[1] - 12)
         draw.text((x + 1, y + 1), label, fill=(0, 0, 0))
@@ -90,12 +98,14 @@ def annotate(frame_rgb: np.ndarray, state) -> np.ndarray:
 class DebugWriter:
     """Writes annotated frames and JSON lines under one integration directory."""
 
-    def __init__(self, directory: Path, *, frame_interval_s: float = MIN_FRAME_INTERVAL_S):
+    def __init__(self, directory: Path, *, frame_interval_s: float = MIN_FRAME_INTERVAL_S,
+                 save_raw: bool = True):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.frame_interval_s = frame_interval_s
+        self.save_raw = save_raw
         self._last_frame_ms = float("-inf")
-        self._log = (self.directory / "debug.jsonl").open("a", encoding="utf-8")
+        self._log = (self.directory / "debug.jsonl").open("x", encoding="utf-8")
         self._lock = threading.Lock()
         self.frames_written = 0
         self.lines_written = 0
@@ -104,31 +114,30 @@ class DebugWriter:
 
     def write_board(self, frame_rgb: np.ndarray, state, game_state, estimate,
                     *, detect_ms: float = 0.0, state_ms: float = 0.0,
-                    perceive_ms: float = 0.0) -> None:
-        image_name = raw_name = None
-        if game_state.wall_time_ms + 1e-6 >= self._last_frame_ms + self.frame_interval_s * 1000:
-            self._last_frame_ms = game_state.wall_time_ms
-            # Unannotated frame first: it is the evidence the detector is
-            # audited against, and must not be overwritten by drawing.
-            raw_path = self.directory / f"raw_{game_state.frame_index:06d}.jpg"
-            Image.fromarray(np.ascontiguousarray(frame_rgb)).save(raw_path, quality=92)
-            raw_name = raw_path.name
-            image = annotate(frame_rgb, state)
-            path = self.directory / f"frame_{game_state.frame_index:06d}.jpg"
-            Image.fromarray(image).save(path, quality=82)
-            self.frames_written += 1
-            image_name = path.name
-
+                    perceive_ms: float = 0.0, raw_hand=(), hand_reads=(),
+                    clock_source: str | None = None, detector: str = "original",
+                    unsupported=()) -> None:
+        images = self._write_images(frame_rgb, state, game_state.frame_index,
+                                    game_state.wall_time_ms)
         record = {
             "kind": "board",
             "frame": game_state.frame_index,
             "wall_time_ms": round(game_state.wall_time_ms, 1),
             "screen": getattr(getattr(state, "screen", None), "name", "?"),
+            "detector": detector,
+            "unsupported_detections": list(unsupported),
             "match": game_state.match_id,
+            "clock_source": clock_source,
             "seconds_elapsed": round(game_state.seconds_elapsed, 2),
             "phase": getattr(game_state.phase, "name", str(game_state.phase)),
             "elixir": round(game_state.my_elixir, 2),
             "hand": list(game_state.my_hand),
+            "raw_hand": list(raw_hand),
+            "hand_reads": [
+                {"name": read.card.name, "score": round(read.score, 3),
+                 "margin": round(read.margin, 3), "has_badge": read.has_badge}
+                for read in hand_reads
+            ],
             "flags": list(game_state.flags),
             "units": [
                 {"name": u.unit_name, "team": u.team, "x": u.tile_x,
@@ -165,13 +174,15 @@ class DebugWriter:
                 "new": [
                     {"card": e.card_real_name, "sim_id": e.card_sim_id,
                      "x": e.tile_x, "y": e.tile_y,
-                     "tick": e.tick, "conf": round(e.confidence, 3)}
+                     "tick": e.tick, "wall_time_ms": round(e.wall_time_ms, 3),
+                     "conf": round(e.confidence, 3)}
                     for e in estimate.new_deployments
                 ],
                 "deck": list(estimate.deck),
                 "deck_confidence": estimate.deck_confidence,
                 "cycle_hand": list(estimate.cycle_hand),
                 "cycle_next": estimate.cycle_next,
+                "cycle_confidence": estimate.cycle_confidence,
                 "elixir_estimate": round(estimate.elixir, 2),
                 "elixir_confidence": estimate.elixir_confidence,
                 "elixir_spent": round(estimate.elixir_spent, 2),
@@ -180,21 +191,36 @@ class DebugWriter:
             "detect_ms": round(detect_ms, 1),
             "state_ms": round(state_ms, 1),
             "perceive_ms": round(perceive_ms, 1),
-            "image": image_name,
-            "raw_image": raw_name,
+            **images,
         }
         self._write(record)
 
-    def write_invalid(self, frame, detect_ms: float) -> None:
+    def write_screen(self, frame, frame_rgb, screen: str, processing_ms: float) -> None:
         self._write({"kind": "board", "frame": frame.index,
                      "wall_time_ms": round(frame.wall_time_ms, 1),
-                     "screen": "invalid", "detect_ms": round(detect_ms, 1)})
+                     "screen": screen, "match": None, "hand": [], "elixir": None, "units": [],
+                     "perceive_ms": round(processing_ms, 1),
+                     **self._write_images(frame_rgb, None, frame.index, frame.wall_time_ms)})
+
+    def _write_images(self, frame_rgb, state, index: int, stamp: float) -> dict:
+        images = {"image": None, "raw_image": None}
+        if stamp + 1e-6 < self._last_frame_ms + self.frame_interval_s * 1000:
+            return images
+        self._last_frame_ms = stamp
+        if self.save_raw:
+            images["raw_image"] = f"raw_{index:06d}.jpg"
+            Image.fromarray(frame_rgb).save(self.directory / images["raw_image"], quality=92)
+        if state is not None:
+            images["image"] = f"frame_{index:06d}.jpg"
+            Image.fromarray(annotate(frame_rgb, state)).save(
+                self.directory / images["image"], quality=82)
+            self.frames_written += 1
+        return images
 
     # --- per decision, on the loop thread ---
 
     def write_observation(self, observation, board_index: int,
-                          *, detect_ms: float = 0.0,
-                          decision_ms: float = 0.0) -> None:
+                          *, decision_ms: float = 0.0) -> None:
         """The exact vector the policy consumed, compactly.
 
         The 13,977 floats are not worth a JSON line each: the layout is fixed,
@@ -214,19 +240,23 @@ class DebugWriter:
                 str(int(i)): round(float(obs[i]), 5)
                 for i in nonzero if i >= 13600
             },
-            "detect_ms": round(detect_ms, 1),
             "decision_ms": round(decision_ms, 1),
         })
 
     def write_decision(self, decision, board_index: int, age_ms: float,
                        decision_ms: float, *, act: bool,
-                       policy_ms: float | None = None) -> None:
+                       policy_ms: float | None = None,
+                       capture_to_decision_ms: float | None = None) -> None:
         self._write({
             "kind": "decision",
             "board": board_index,
             "elapsed_ms": round(decision_ms, 1),
             "policy_ms": None if policy_ms is None else round(policy_ms, 1),
             "age_ms": round(age_ms, 1),
+            "latency_ms": round(decision_ms if capture_to_decision_ms is None
+                                else capture_to_decision_ms, 1),
+            "latency_basis": ("processing" if capture_to_decision_ms is None
+                              else "capture_to_decision"),
             "mode": "act" if act else "dry-run",
             "slot": decision.slot,
             "tile": list(decision.tile),

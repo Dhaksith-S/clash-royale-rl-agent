@@ -154,6 +154,18 @@ def test_projectiles_are_not_board_presence(engine, frames):
     assert [u.unit_name for u in gs.units] == ["giant"]
 
 
+def test_near_identical_boxes_keep_one_body_without_merging_adjacent_units(engine, frames):
+    detections = [
+        unit("knight", 4, 20, conf=0.4, bbox=(99, 200, 130, 240)),
+        unit("bowler", 4, 20, conf=0.9, bbox=(100, 200, 130, 240)),
+        unit("knight", 4, 20, conf=0.8, bbox=(117, 204, 147, 244)),
+    ]
+    gs, report = build_game_state(state(enemies=detections), *frames)
+    assert [u.unit_name for u in gs.units] == ["bowler", "knight"]
+    assert report.overlapping == 1
+    assert "overlapping_units_suppressed" in gs.flags
+
+
 # --- identity ---
 
 def test_units_carry_engine_card_ids(engine, frames):
