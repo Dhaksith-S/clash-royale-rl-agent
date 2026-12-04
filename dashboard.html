@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Royale Training Dashboard</title>
+<style>
+  :root {
+    color-scheme: light;
+    --paper: #f5f2e9;
+    --panel: #fffcf2;
+    --ink: #202c28;
+    --muted: #4c6057;
+    --line: #c4ccc0;
+    --accent: #00695d;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); }
+  main { max-width: 1120px; margin: auto; padding: 42px 24px 32px; }
+  header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 18px; }
+  h1, h2 { margin: 0; line-height: 1.1; }
+  h1 { font: 700 clamp(2rem, 5vw, 3.6rem)/1 "Georgia", serif; letter-spacing: -.045em; }
+  h2 { font-size: 1.25rem; }
+  p { margin: 0; }
+  .file { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: .9rem; }
+  input::file-selector-button {
+    background: var(--accent); color: white; border: none; border-radius: 4px;
+    padding: 9px 12px; font-weight: 600; cursor: pointer;
+  }
+  input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  #status { color: var(--muted); margin: 14px 0 22px; min-height: 1.5em; }
+  .row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(290px, 1fr); gap: 24px; }
+  section { border-top: 2px solid var(--ink); padding: 16px; background: var(--panel); }
+  canvas { display: block; max-width: 100%; height: auto; }
+  #history { width: 100%; margin: 20px 0; }
+  #arena { width: min(100%, 270px); margin: 0 auto; }
+  .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 0; }
+  .metrics > div { border-top: 1px solid var(--line); padding-top: 9px; }
+  dt { font-size: .83rem; color: var(--muted); }
+  dd { margin: 4px 0 0; font-size: 1.4rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .control { margin: 14px 0; display: grid; gap: 5px; }
+  #epoch { width: 100%; accent-color: var(--accent); margin: 0; }
+  .range, .legend { display: flex; justify-content: space-between; gap: 14px; color: var(--muted); font-size: .8rem; }
+  .legend { width: min(100%, 270px); margin: 9px auto 0; align-items: center; }
+  .legend span:nth-child(2) { height: 7px; flex: 1; background: linear-gradient(90deg,#367450,#f8d257,#ee6f33,#ae3334); }
+  @media (max-width: 700px) {
+    main { padding: 22px 14px; }
+    .row { grid-template-columns: 1fr; gap: 20px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Royale Training Dashboard</h1>
+    <label class="file">Progress log <input id="file" type="file" accept=".jsonl,.ndjson,application/x-ndjson"></label>
+  </header>
+  <p id="status" role="status">Choose logs/progress.jsonl to load the evaluation results.</p>
+  <div class="row">
+    <section aria-labelledby="history-title">
+      <h2 id="history-title">Win rate by epoch</h2>
+      <canvas id="history" width="640" height="350" role="img" aria-label="Win-rate chart awaiting a log"></canvas>
+      <dl class="metrics">
+        <div><dt>Win rate</dt><dd id="wins">—</dd></div>
+        <div><dt>Mean reward</dt><dd id="reward">—</dd></div>
+        <div><dt>Games</dt><dd id="games">—</dd></div>
+      </dl>
+    </section>
+    <section aria-labelledby="arena-title">
+      <h2 id="arena-title">Card placements</h2>
+      <div class="control">
+        <label for="epoch" id="selected">Epoch</label>
+        <input id="epoch" type="range" min="1" max="1" value="1" disabled>
+        <div class="range"><span>Epoch 1</span><span id="last"></span></div>
+      </div>
+      <canvas id="arena" width="270" height="510" role="img" aria-label="Placement heatmap awaiting a log"></canvas>
+      <div class="legend"><span>0</span><span aria-hidden="true"></span><span id="peak">0 per tile</span></div>
+    </section>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const slider = $('epoch');
+  const fmt = new Intl.NumberFormat();
+  const percent = value => (100 * value).toFixed(1) + '%';
+  const boardWidth = 18;
+  const boardHeight = 34;
+  let rows = [];
+  let peak = 0;
+
+  function parseLog(raw) {
+    const parsed = new Map();
+    raw.split(/\r?\n/).forEach((line, index) => {
+      if (!line.trim()) return;
+      let item;
+      try { item = JSON.parse(line); }
+      catch { throw new Error(`Line ${index + 1} is incomplete or invalid JSON.`); }
+      if (!item || !Number.isInteger(item.epoch) || item.epoch < 1 ||
+          !Number.isFinite(item.win_rate) || item.win_rate < 0 || item.win_rate > 1 ||
+          !Number.isFinite(item.mean_reward) || !Array.isArray(item.placements))
+        throw new Error(`Line ${index + 1} is missing evaluation fields.`);
+      if (parsed.has(item.epoch)) throw new Error(`Epoch ${item.epoch} occurs twice.`);
+      item.counts = new Uint32Array(boardWidth * boardHeight);
+      for (const {x, y} of item.placements) {
+        if (!Number.isInteger(x) || x < 0 || x >= boardWidth ||
+            !Number.isInteger(y) || y < 0 || y >= boardHeight)
+          throw new Error(`Epoch ${item.epoch} has a placement outside the arena.`);
+        item.counts[y * boardWidth + x]++;
+      }
+      parsed.set(item.epoch, item);
+    });
+    if (!parsed.size) throw new Error('This log has no completed evaluations.');
+    return [...parsed.values()].sort((a, b) => a.epoch - b.epoch);
+  }
+
+  function drawHistory(active) {
+    const canvas = $('history');
+    const ctx = canvas.getContext('2d');
+    const left = 52, right = 620, top = 30, bottom = 310;
+    const last = rows.at(-1)?.epoch ?? 1;
+    const x = epoch => last <= 1 ? (left + right) / 2 : left + (right - left) * (epoch - 1) / (last - 1);
+    const y = rate => bottom - (bottom - top) * rate;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '14px Segoe UI, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#4c6057';
+    ctx.strokeStyle = '#c4ccc0';
+    ctx.lineWidth = 1;
+    for (let fraction = 0; fraction <= 1; fraction += 0.25) {
+      ctx.beginPath();
+      ctx.moveTo(left, y(fraction));
+      ctx.lineTo(right, y(fraction));
+      ctx.stroke();
+      ctx.fillText(Math.round(fraction * 100) + '%', left - 9, y(fraction));
+    }
+    ctx.textAlign = 'center';
+    const axisEpochs = new Set(Array.from({length: Math.min(last, 6)}, (_, i) =>
+      1 + Math.round(i * (last - 1) / Math.max(1, Math.min(last, 6) - 1))));
+    for (const epoch of axisEpochs) ctx.fillText(epoch, x(epoch), bottom + 20);
+    if (!rows.length) return;
+    ctx.strokeStyle = '#00695d';
+    ctx.fillStyle = '#00695d';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    rows.forEach((row, i) => {
+      if (i === 0) ctx.moveTo(x(row.epoch), y(row.win_rate));
+      else ctx.lineTo(x(row.epoch), y(row.win_rate));
+    });
+    ctx.stroke();
+    for (const row of rows) {
+      ctx.beginPath();
+      ctx.arc(x(row.epoch), y(row.win_rate), row === active ? 6 : 3, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    canvas.setAttribute('aria-label', active
+      ? `Win-rate chart from epoch 1 to ${last}. Epoch ${active.epoch}: ${percent(active.win_rate)}.`
+      : `Win-rate chart from epoch 1 to ${last}.`);
+  }
+
+  function drawArena(row) {
+    const canvas = $('arena');
+    const ctx = canvas.getContext('2d');
+    const cell = canvas.width / boardWidth;
+    const screenY = y => (boardHeight - 1 - y) * cell;
+    for (let y = 0; y < boardHeight; y++) {
+      for (let x = 0; x < boardWidth; x++) {
+        const river = y === 16 || y === 17;
+        const bridge = river && (x === 2 || x === 3 || x === 14 || x === 15);
+        ctx.fillStyle = bridge ? '#bd9a68' : river ? '#448c9f'
+          : (y + x) % 2 ? '#397151' : '#3c7854';
+        ctx.fillRect(x * cell, screenY(y), cell, cell);
+      }
+    }
+    const towers = [[3, 6], [14, 6], [8.5, 2.5], [3, 27], [14, 27], [8.5, 30.5]];
+    for (const [x, y] of towers) {
+      ctx.fillStyle = y < 17 ? '#8ebcc9' : '#dba996';
+      ctx.fillRect((x - 1) * cell, screenY(y) - cell, 3 * cell, 3 * cell);
+    }
+    row?.counts.forEach((count, index) => {
+      if (!count) return;
+      const fraction = Math.sqrt(count / peak);
+      ctx.fillStyle = `hsl(${49 - 49 * fraction} 88% ${69 - 26 * fraction}%)`;
+      ctx.globalAlpha = .38 + .62 * fraction;
+      ctx.fillRect((index % boardWidth) * cell, screenY(Math.floor(index / boardWidth)), cell, cell);
+    });
+    ctx.globalAlpha = 1;
+    canvas.setAttribute('aria-label', row
+      ? `Arena heatmap for epoch ${row.epoch} with ${row.placements.length} card placements. Player side is at the bottom.`
+      : 'Arena awaiting an evaluated epoch.');
+  }
+
+  function selectEpoch() {
+    const epoch = Number(slider.value);
+    const row = rows.find(item => item.epoch === epoch);
+    $('selected').textContent = `Epoch ${epoch} · ${row ? fmt.format(row.placements.length) + ' placements' : 'No evaluation'}`;
+    $('wins').textContent = row ? percent(row.win_rate) : '—';
+    $('reward').textContent = row ? row.mean_reward.toFixed(3) : '—';
+    $('games').textContent = row?.games ?? '—';
+    drawHistory(row);
+    drawArena(row);
+  }
+
+  function load(raw, name) {
+    rows = parseLog(raw);
+    peak = rows.reduce((max, row) => Math.max(max, ...row.counts), 0);
+    const last = rows.at(-1).epoch;
+    slider.max = last;
+    slider.value = last;
+    slider.disabled = false;
+    $('last').textContent = `Epoch ${last}`;
+    $('peak').textContent = `${fmt.format(peak)} per tile`;
+    $('status').textContent = `${rows.length} evaluations loaded from ${name}`;
+    selectEpoch();
+  }
+
+  slider.addEventListener('input', selectEpoch);
+  $('file').addEventListener('change', async ({target}) => {
+    const file = target.files[0];
+    if (!file) return;
+    try { load(await file.text(), file.name); }
+    catch (error) { $('status').textContent = error.message; }
+  });
+  drawHistory();
+  drawArena();
+  if (location.protocol !== 'file:') {
+    fetch('logs/progress.jsonl', {cache: 'no-store'}).then(response => {
+      if (!response.ok) throw new Error();
+      return response.text();
+    }).then(raw => { if (!$('file').files.length) load(raw, 'logs/progress.jsonl'); })
+      .catch(() => {});
+  }
+</script>
+</body>
+</html>
