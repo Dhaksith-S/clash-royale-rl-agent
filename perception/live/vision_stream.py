@@ -46,7 +46,7 @@ import python_ai  # noqa: E402,F401
 
 import clash_royale_env  # noqa: E402
 from capture.frames import RecordingSource  # noqa: E402
-from capture.window import WindowSource  # noqa: E402
+from capture.window_process import WindowCaptureProcess  # noqa: E402
 from clashroyalebuildabot.constants import SCREENSHOT_HEIGHT, SCREENSHOT_WIDTH  # noqa: E402
 from clashroyalebuildabot.detectors.detector import Detector  # noqa: E402
 from clashroyalebuildabot.namespaces import State  # noqa: E402
@@ -361,7 +361,7 @@ class VisionSession:
             if self._latest_captured_at is not None:
                 frame_age = (now - self._latest_captured_at) * 1000.0
             with self._jpeg_cond:
-                jpeg_avail = self._latest_jpeg is not None
+                jpeg_avail = self._status != "error" and self._latest_jpeg is not None
                 jpeg_seq = self._jpeg_seq
                 stream_fps = self._fps(self._stream_stamps)
                 stream_age = (now - self._jpeg_captured_at) * 1000 if self._jpeg_captured_at is not None else None
@@ -468,7 +468,7 @@ class VisionSession:
 
     def jpeg(self):
         with self._jpeg_cond:
-            return self._latest_jpeg
+            return self._latest_jpeg if self._status != "error" else None
 
     def stream_state(self):
         with self._lock:
@@ -485,7 +485,7 @@ class VisionSession:
         deadline = time.perf_counter() + timeout
         with self._jpeg_cond:
             while not self._stop.is_set():
-                if session_id is not None and session_id != self._session_id:
+                if self._status == "error" or (session_id is not None and session_id != self._session_id):
                     return None, self._jpeg_seq
                 if self._latest_jpeg is not None and (
                         last_seq is None or self._jpeg_seq != last_seq):
@@ -727,7 +727,7 @@ class VisionSession:
             else:
                 title, hwnd = self._resolve_window_target(config.get("window") or "", config.get("windowHwnd"))
                 config["window"] = title
-                source = WindowSource(title, window_hwnd=hwnd)
+                source = WindowCaptureProcess(title, hwnd)
                 self._source_label_text = title
                 self._target_hwnd = hwnd
             self._source = source

@@ -274,10 +274,10 @@ def test_live_dashboard_session_direct_match_completes(engine):
         session.close()
 
 
-def test_wgc_window_source_captures_real_hwnd_window():
+def test_wgc_worker_captures_real_hwnd_window():
     import subprocess
     import sys
-    from capture.window import WindowSource
+    from capture.window_process import WindowCaptureProcess
     from live.execution import find_window
     from live.vision_stream import current_desktop_name
 
@@ -299,7 +299,7 @@ def test_wgc_window_source_captures_real_hwnd_window():
         "    c.itemconfigure(rect, fill='#74c69d' if n % 2 else '#52b788')\n"
         "    r.after(80, pulse, n + 1)\n"
         "r.after(50, pulse)\n"
-        "r.after(4500, r.destroy)\n"
+        "r.after(12000, r.destroy)\n"
         "r.mainloop()\n"
     )
     proc = subprocess.Popen([sys.executable, "-c", code])
@@ -313,9 +313,9 @@ def test_wgc_window_source_captures_real_hwnd_window():
         if not hwnd:
             pytest.skip("Tk window handle unavailable in this session")
         try:
-            src = WindowSource(title, window_hwnd=hwnd, warmup_s=2.5)
+            src = WindowCaptureProcess(title, hwnd)
         except Exception as exc:
-            if "GraphicsCaptureItem" in str(exc) or isinstance(exc, TimeoutError):
+            if "GraphicsCaptureItem" in str(exc) or "no frame" in str(exc) or isinstance(exc, TimeoutError):
                 pytest.skip(f"WGC unavailable in this desktop session: {exc}")
             raise
         try:

@@ -132,6 +132,8 @@ Open [the local dashboard](http://127.0.0.1:8770/). It starts idle.
 
 If an isolated coding-agent desktop cannot see the game, run the same launcher command from regular Windows PowerShell. If the dashboard is already running, stop the old launcher with Ctrl+C before restarting it.
 
+Windows Graphics Capture runs in a separate worker. If capture fails, use Connect Real Game to start a new capture. The dashboard and local autonomous mode remain available.
+
 ### Train, evaluate and test
 
 ```powershell

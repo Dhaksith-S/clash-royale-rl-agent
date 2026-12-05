@@ -158,16 +158,16 @@ class GuiSurface:
                 return False, f"test surface missing: {script}"
             # Tk needs only the standard library. Launch the base interpreter
             # so the Popen PID is the window owner, including from a Windows venv.
-            python = Path(sys._base_executable)
-            pythonw = python.with_name("pythonw.exe")
-            exe = str(pythonw if pythonw.is_file() else python)
-            cmd = [exe, str(script), "--url", f"http://127.0.0.1:{port}",
+            cmd = [sys._base_executable, str(script), "--url", f"http://127.0.0.1:{port}",
                    "--token", self.token]
             self.hwnd = None
             self.last_register = None
             self.focus_req = 0
             try:
-                self.process = subprocess.Popen(cmd, cwd=str(ROOT))
+                self.process = subprocess.Popen(
+                    cmd, cwd=str(ROOT), stdin=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
             except Exception as exc:
                 self.last_error = str(exc)
                 return False, f"could not open test surface: {exc}"
@@ -182,7 +182,7 @@ class GuiSurface:
                         self.last_error = ""
                         return True, "test surface opened"
                 self._click_cond.wait(0.1)
-            self.last_error = ("Test surface exited during startup." if process.poll() is not None
+            self.last_error = (f"Test surface exited during startup (code {process.returncode})." if process.poll() is not None
                                else "Test surface did not register. Start play.ps1 on your Windows desktop.")
         self.close()
         return False, self.last_error
