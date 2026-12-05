@@ -1,5 +1,7 @@
 # Live integration report — opponent detection to policy inference
 
+The sections below document the Dec. 4 integration milestones. The Dec. 5 application update adds server-owned mode transitions, selected-window WGC, a synchronized Tk execution match and separate counters for OS clicks and engine-confirmed deployments. The first complete local physical seed-7 match reached tick 1,800 with 36 confirmed deployments. Use the current setup and verification pages for the live dashboard. [README](README.md) · [Submission status](SUBMISSION_STATUS.md)
+
 2026-12-04. Scope: continue the existing project, protect the active training
 run, and complete opponent deployment detection, state reconstruction and
 offline checkpoint inference. Nothing was sent to the official game.

@@ -25,19 +25,20 @@ assets/live/
 # DIRECTORY, so a negation for a path inside one is never even evaluated.
 config/templates/*
 
-# ...except the tower-HP digits, which are committed. Two reasons the rule
+# ...except the tower-HP digits, clock digits, and restricted deck pools, which are committed. Two reasons the rule
 # above does not hold for them:
 #
 #   "Regenerable from the recording" is not true on a fresh clone, because
 #   assets/recordings/ is itself ignored a few lines up. Nobody but this
 #   machine can rebuild them.
 #
-#   tests/test_tower_numerals.py asserts an end-to-end reading against them.
-#   Without the files that test SKIPS rather than fails, which is the kind of
+#   tests/test_tower_numerals.py and test_execution_and_stream.py assert real readings against them.
+#   Without the files those tests SKIP rather than fail, which is the kind of
 #   silent hole the rest of this package is written to avoid.
 #
-# 4.6 KB for the set. Rebuild with tools/build_tower_digit_templates.py.
+# ~5 KB per digit set.
 !config/templates/tower_549x976/
+!config/templates/clock_digits/
 
 # ...and the restricted deck pool, for the SAME two reasons.
 #

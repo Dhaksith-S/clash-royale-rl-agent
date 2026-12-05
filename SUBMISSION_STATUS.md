@@ -1,19 +1,36 @@
 # Submission status
 
-This snapshot interrupts the demonstration preparation to publish the verified baseline and tooling. Epoch 250 is the demo checkpoint. The separate CUDA fine-tuning process was active at submission preparation. Its original command, dependencies, simulator binary and checkpoints were left untouched.
+## Released configuration
 
-## Completed when paused
+ELIXIRMIND LIVE starts idle on Windows at http://127.0.0.1:8770/. The launcher loads the tracked `submission/checkpoints/epoch_250.pt`. Epoch 259 remains a local validation candidate. The finished generalization run and both copies of the released checkpoint were preserved.
 
-- Epoch 250 integrity, network loading and simulator replay generation were verified on CPU. The dashboard snapshot includes the original 250 evaluation rows, completed fine-tuning validation summaries and measured fixture latency.
-- The CPU fixture emits one confirmed Giant event. The offline policy uses the opponent-cycle features from the same board, skips stale or repeat boards and records board, decision and observation telemetry. Read-only runs instantiate no input backend.
-- The recorder collects lossless timestamped PNGs before offline analysis. A fresh full battle remains necessary to verify the complete workflow, transitions and real-game recognition accuracy.
-- The paired evaluator was exercised by a separate-seed two-match smoke. It validates checkpoint tensor shapes, seeds both environments, and writes match-level outcomes, sample sizes and Wilson intervals. Seed 20261205 remains reserved for the full comparison.
-- The launcher and viewer were exercised with the original policy and a validation-selected fine-tuned policy. The fine-tuned replay is a preview. The baseline remains selected.
+## Local physical match
 
-## Resume from here
+| Evidence | Result |
+| --- | --- |
+| Environment | Regular Windows desktop, project-owned Tk surface and the local C++ simulator |
+| Policy | Epoch 250, 2.6 Hog Cycle mirror, seed 7 |
+| Terminal outcome | Blue wins, tick 1,800 |
+| Neural decisions | 180, including 137 waits |
+| OS clicks sent and received by Tk | 72 |
+| Confirmed deployments | 36 |
+| Rejected deployment attempts | 7 at engine preflight, before input |
+| Elixir and tower evidence | Recorded examples include Musketeer (4.035 → 0.735) and Hog Rider (4.335 → 1.070). Both red Princess towers were destroyed. |
+| Shutdown | The GUI surface closed and the dashboard retained the terminal state. |
+| Median latency | 17.31 ms policy and 211.08 ms GUI dispatch/receipt processing. |
 
-1. Read this file and the local handoff notes, then inspect the training process and completed evaluation files read-only. Continue from the current branch and worktree. Keep the protected training files in place until the process exits.
-2. From the repository root, run `powershell -ExecutionPolicy Bypass -File .\record_battle.ps1 -Seconds 420`. When the frame size prints, play one practice battle manually and leave the restored window visible through the result. Preserve the raw manifest and exact frame times. Annotate representative frames and deployments before scoring. Account identifiers and raw recordings stay local.
-3. Check live lobby, battle start and end, connection loss, invalid frames, stale observations, window resize, calibration and low-confidence behavior against recorded evidence. Finish a Fireball and The Log annotation workflow using whole-match splits. Collect enough labelled footage before integrating spell inference.
-4. When training exits, run `.\demo.ps1 -Mode 8`. Pick a small validation shortlist before using seed 20261205. Run `.\demo.ps1 -Mode 9 -Checkpoint <shortlisted-checkpoint> -Seed 20261205`. Keep epoch 250 unless comparable results demonstrate improvement and sufficient mirror retention. Reserve an independent test seed if the final panel is used to select a winner.
-5. Re-run the latency fixture under controlled CPU load, check available ONNX providers, update the evidence snapshot and complete `FINAL_PROJECT_REPORT.md`. Full independent evaluation, actual in-battle accuracy, a spell label workflow, and the final project report were pending at the pause.
+Two earlier physical seed-7 runs also reached the same result and 36 deployments. They used 86 clicks each because the seven rejected attempts reached Tk before the engine declined them. The final engine preflight removed those 14 clicks. Direct and dry-run simulation report their own counters. Official-game observation uses Windows Graphics Capture read-only.
+
+## Verification scope
+
+- The running pre-takeover server reported 17.2 capture FPS, 125.7 ms latest-frame age and 938.6 ms detector median in a result-screen sample. Its most recent shadow decision was 2,587.2 ms old at publication.
+- On the patched workstation build, a live 579 × 1,029 portrait result-screen sample reported 23.3 encoded FPS and 93.8 ms stream-frame age. The selected game window was captured read-only.
+- Chromium verified eight view transitions, fullscreen, Tk and dashboard match synchronization, troop movement, tower damage, elixir spend, terminal cleanup, emergency stop and dry-run isolation with zero page errors. The repeated transitions used recorded game frames because the official window was unavailable during that run.
+- The recorded PBatch profile measured 6.94 ms preprocessing, 265.51 ms ONNX inference, 4.99 ms decoding, 73.42 ms HUD work, 0.20 ms tracking, 34.11 ms reconstruction and 419.37 ms observation age as stage medians. Full detector median was 351.5 ms, with 18.26 ms policy inference. The sampled HUD clock read 2:52 and the card embedder distinguished a cycling slot from the visible Hog Rider, Ice Spirit and Fireball.
+- A separate five-second replay sample used 2.38 logical processors on average (about 12% of the 20 available) and 311.9 MiB working set. GPU telemetry showed 6% utilization and 1,151 MiB used across the system. The dashboard's ONNX and policy inference both ran on CPU.
+- The historical detector comparison used four manually labelled boards. PBatch improved F1 from 33.3% to 70.6%. See the vision report for the evaluation protocol.
+- The final perception suite passed **506 tests** with one skip. Policy-side demo, checkpoint and cycle regressions passed **32 tests**. Chromium reported zero page errors. The Mermaid diagram, local README links and dashboard JavaScript parsed successfully.
+- Epochs 250, 259 and 266 loaded cleanly on CPU with 1,899,992 parameters. Epoch 250 is the release checkpoint with end-to-end GUI evidence.
+- In the separate paired smoke on seed 20261119, both candidates won their single built-in mirror match. Epoch 250 won its single stage-4 UtilityTeacher mirror and epoch 259 lost. The full paired stage-4 evaluation remains the checkpoint promotion test.
+
+[Launch and model setup](README.md) · [Historical benchmarks](VISION_UPGRADE_REPORT.md) · [Evaluation guide](EVALUATION_GUIDE.md)

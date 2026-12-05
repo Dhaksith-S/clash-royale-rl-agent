@@ -27,6 +27,7 @@ import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import torch
@@ -52,18 +53,18 @@ from python_ai.tools.demo_match import (  # noqa: E402
 )
 from live.vision_stream import (  # noqa: E402
     VisionSession,
+    current_desktop_name,
     discover_recordings,
     discover_windows,
 )
 from live.gui_sim import GuiSimRunner  # noqa: E402
-from live.execution import load_calibration  # noqa: E402
 
 CE = clash_royale_env.ClashRoyaleEnv
 TICKS_PER_SECOND = 10.0          # 1,800 ticks == a 180 s regulation match
 REGULATION_TICKS = 1800
 BASE_DECISION_SECONDS = 1.0      # one decision advances 10 ticks == 1 s
 RESULT_NAMES = {1.0: "Blue wins", 0.5: "Draw", 0.0: "Red wins"}
-DEFAULT_CHECKPOINT = os.path.join(ROOT, "integration", "checkpoints", "epoch_250.pt")
+DEFAULT_CHECKPOINT = os.path.join(ROOT, "submission", "checkpoints", "epoch_250.pt")
 DEFAULT_PAGE = os.path.join(ROOT, "web", "live_dashboard.html")
 
 
@@ -105,8 +106,13 @@ class LiveSession:
         self.speed = 1.0
         self._tower_max = {}
         self._cond = threading.Condition(threading.RLock())
+        self._transition_lock = threading.RLock()
         self._run = None
         self._run_counter = 0
+        self._session_seq = 0
+        self._active_session_id = "idle-0"
+        self._requested_mode = "simulator"
+        self._transitioning = False
         self._latencies = []
         self._stop_snapshot = None
         self.meta = checkpoint_meta(self.checkpoint)
@@ -155,6 +161,10 @@ class LiveSession:
             "status": "idle" if self.net is not None else "error",
             "message": message,
             "runId": self._run_counter,
+            "matchId": f"sim-{self._run_counter}" if self._run_counter else None,
+            "startedAt": 0.0,
+            "environment": "local-simulator",
+            "targetWindow": "dashboard-canvas",
             "tick": 0,
             "maxTicks": self.max_ticks,
             "regulationTicks": REGULATION_TICKS,
@@ -229,34 +239,196 @@ class LiveSession:
         except Exception:
             pass
 
+    def _next_session(self, prefix: str) -> str:
+        with self._transition_lock:
+            self._session_seq += 1
+            self._active_session_id = f"{prefix}-{self._session_seq}"
+            return self._active_session_id
+
+    def _stop_conflicting_workers(self, target_mode: str):
+        if target_mode != "simulator":
+            if not self._terminate("Mode changed", wait=True):
+                return False, "Simulator is still stopping. Try again when it has stopped."
+        if target_mode != "observation":
+            ok, message = self.vision.stop()
+            if not ok:
+                return ok, message
+        if target_mode != "gui_execution":
+            _, message = self.gui.stop("Mode changed", close_surface=True)
+            if self.gui.worker_active:
+                return False, message
+        return True, "ready"
+
+    def _session_payload(self, sim_snap, vision_snap, gui_snap):
+        v_status = vision_snap.get("status", "idle")
+        g_running = bool(gui_snap.get("running")) or gui_snap.get("status") == "paused"
+        s_running = sim_snap.get("status") in ("running", "paused")
+        if self._requested_mode == "observation" and v_status in ("connecting", "live", "replay", "stopping"):
+            active_mode = "observation"
+            session_id = vision_snap.get("sessionId") or self._active_session_id
+        elif g_running:
+            active_mode = "gui_execution"
+            session_id = gui_snap.get("matchId") or self._active_session_id
+        elif s_running:
+            active_mode = "simulator"
+            session_id = sim_snap.get("matchId") or self._active_session_id
+        else:
+            active_mode = "idle"
+            session_id = self._active_session_id
+
+        v_video = vision_snap.get("video") or {}
+        v_cap = vision_snap.get("capture") or {}
+        v_det = vision_snap.get("detection") or {}
+        v_pol = vision_snap.get("policy") or {}
+        gui_selected = self._requested_mode == "gui_execution"
+        g_stats = (gui_snap.get("stats") or {}) if gui_selected else {}
+        s_stats = sim_snap.get("stats") or {}
+        if self._requested_mode == "observation":
+            inf_mode = "shadow" if active_mode == "observation" else "idle"
+            inf_decisions = v_pol.get("decisions", 0)
+            inf_lat = v_pol.get("medianLatencyMs")
+        elif self._requested_mode == "gui_execution":
+            inf_mode = "autonomous" if g_running else "idle"
+            inf_decisions = g_stats.get("decisions", 0)
+            inf_lat = g_stats.get("medianLatencyMs")
+        else:
+            inf_mode = "autonomous" if s_running else "idle"
+            inf_decisions = s_stats.get("decisions", 0)
+            inf_lat = s_stats.get("medianLatencyMs")
+
+        return {
+            "sessionId": session_id,
+            "revision": self._session_seq,
+            "activeMode": active_mode,
+            "selectedMode": self._requested_mode,
+            "viewingMode": "observation" if self._requested_mode == "observation" else "simulator",
+            "transitioning": self._transitioning,
+            "authorizedExternal": False,
+            "modelAvailable": self.net is not None,
+            "match": {"id": gui_snap.get("matchId") if self._requested_mode == "gui_execution" else
+                      vision_snap.get("matchId") if self._requested_mode == "observation" else sim_snap.get("matchId"),
+                      "status": gui_snap.get("status") if self._requested_mode == "gui_execution" else
+                      v_status if self._requested_mode == "observation" else sim_snap.get("status"),
+                      "inBattle": vision_snap.get("inMatch") if self._requested_mode == "observation" else g_running or s_running},
+            "capture": {
+                "status": v_status,
+                "sessionId": vision_snap.get("sessionId"),
+                "kind": (vision_snap.get("config") or {}).get("kind"),
+                "source": v_cap.get("source"),
+                "fps": v_cap.get("fps", 0.0),
+                "streamFps": v_video.get("fps", 0.0),
+                "frameAgeMs": v_cap.get("frameAgeMs"),
+                "frames": v_video.get("frames", 0),
+                "dropped": v_video.get("dropped", 0),
+                "videoAvailable": bool(v_video.get("available")),
+                "seq": v_video.get("seq", 0),
+                "stalled": bool(v_video.get("stalled")),
+                "black": bool(v_video.get("black")),
+            },
+            "perception": {
+                "status": v_det.get("status", "idle"),
+                "error": v_det.get("error"),
+                "sessionId": vision_snap.get("sessionId"),
+                "backend": v_det.get("backend"),
+                "latencyMs": v_det.get("latencyMs"),
+            },
+            "inference": {
+                "mode": inf_mode,
+                "checkpoint": os.path.basename(self.checkpoint),
+                "epoch": self.meta.get("epoch"),
+                "parameters": 1899992,
+                "decisions": inf_decisions,
+                "medianLatencyMs": inf_lat,
+                "visionLatencyMs": v_det.get("latencyMs") if active_mode == "observation" else None,
+            },
+            "execution": {
+                "status": gui_snap.get("status", "idle") if gui_selected else "idle",
+                "running": gui_selected and bool(gui_snap.get("running")),
+                "dryRun": bool(gui_snap.get("dryRun", True)),
+                "allowed": self.net is not None and self._requested_mode != "observation",
+                "authorizedExternal": False,
+                "targetWindow": gui_snap.get("targetWindow"),
+                "surfaceRunning": bool((gui_snap.get("surface") or {}).get("running")),
+                "calibrated": bool(gui_snap.get("calibrated")),
+                "successfulActions": g_stats.get("successfulActions", 0),
+                "rejectedActions": g_stats.get("rejectedActions", 0),
+                "waits": g_stats.get("waits", 0),
+                "lastResult": (gui_snap.get("lastDeploymentAttempt") or {}).get("execution") if gui_selected else None,
+                "physicalInputEvents": g_stats.get("physicalInputEvents", 0),
+                "confirmedDeployments": g_stats.get("confirmedDeployments", 0),
+            },
+        }
+
     def snapshot(self):
         with self._cond:
             snapshot = dict(self.state)
-        snapshot["vision"] = self.vision.snapshot()
+        vision_snap = self.vision.snapshot()
+        snapshot["vision"] = vision_snap
         try:
-            snapshot["execution"] = self.gui.snapshot()
+            gui_snap = self.gui.snapshot()
         except Exception as exc:                            # noqa: BLE001
-            snapshot["execution"] = {"status": "error",
-                                      "message": f"execution unavailable: {exc}"}
+            gui_snap = {"status": "error", "message": f"execution unavailable: {exc}"}
+        snapshot["execution"] = gui_snap
+        snapshot["session"] = self._session_payload(snapshot, vision_snap, gui_snap)
+        if snapshot["session"]["selectedMode"] != "simulator":
+            snapshot = {**snapshot, **self._idle_state(""), "session": snapshot["session"]}
         return snapshot
+
+    def gui_surface_snapshot(self):
+        return self.gui.snapshot()
 
     def command(self, name, speed=None, options=None):
         name = (name or "").lower()
+        if name in ("emergency", "gui_emergency"):
+            self.gui.controller.emergency_stop()
+        with self._transition_lock:
+            return self._command(name, speed, options or {})
+
+    def _transition(self, mode, action):
+        self._transitioning = True
+        try:
+            ok, message = self._stop_conflicting_workers(mode)
+            if not ok:
+                return ok, message
+            self._requested_mode = mode
+            self._next_session(mode)
+            return action()
+        finally:
+            self._transitioning = False
+
+    def _command(self, name, speed, options):
+        if name == "select_mode":
+            mode = options.get("mode")
+            if mode not in ("simulator", "observation"):
+                return False, "Unknown viewing mode."
+            if mode == self._requested_mode or (mode == "simulator" and self._requested_mode == "gui_execution"):
+                return True, "view already selected"
+            def select():
+                if mode == "simulator":
+                    with self._cond:
+                        self.state = self._idle_state("Ready. Click Start AI to play a match.")
+                return True, "view selected"
+            return self._transition(mode, select)
         if name == "vision_config":
-            return True, self.vision.set_config(options or {})
-        if name in ("gui_start", "autonomous_start"):
-            with self._cond:
-                if self._run and self._run.thread and self._run.thread.is_alive():
-                    return False, "stop the direct simulator before starting GUI execution"
-            if self.vision.snapshot().get("status") in ("connecting", "live", "replay"):
-                return False, "stop real-game observation before starting GUI execution"
+            return True, self.vision.set_config(options)
+        if name in ("gui_start", "autonomous_start", "gui_restart"):
             if self.gui.net is None:
-                return False, self.gui.load_error if hasattr(self.gui, "load_error") else "checkpoint not loaded"
-            ok, message = self.gui.start()
-            if ok:
+                return False, self.load_error or "checkpoint not loaded"
+            if self.gui.worker_active and name != "gui_restart":
+                return False, "GUI simulator match already active"
+            ok, message = self.gui.check_prerequisites(dry_run=options.get("dryRun"))
+            if not ok:
+                return ok, message
+            def start_gui():
+                if name == "gui_restart":
+                    self.gui.stop("Restarting", close_surface=True)
+                ok, message = self.gui.configure(speed=options.get("speed"), dry_run=options.get("dryRun"))
+                if not ok:
+                    return ok, message
                 with self._cond:
-                    self._publish(status="idle", message="GUI autonomous simulator running on the local test surface.")
-            return ok, message
+                    self.state = self._idle_state("Local GUI match selected.")
+                return self.gui.start()
+            return self._transition("gui_execution", start_gui)
         if name in ("gui_pause", "gui_resume", "gui_stop", "gui_emergency"):
             if name == "gui_pause":
                 return self.gui.pause()
@@ -264,31 +436,28 @@ class LiveSession:
                 return self.gui.resume()
             if name == "gui_emergency":
                 return self.gui.emergency()
-            return self.gui.stop("Stopped")
+            return self.gui.stop("Stopped", close_surface=True)
         if name == "gui_config":
             options = options or {}
             return self.gui.configure(speed=options.get("speed"),
                                      dry_run=options.get("dryRun"))
         if name in ("surface_open", "gui_surface_open"):
+            if self._requested_mode == "observation":
+                return False, "Select Live Simulator to open the local test surface."
             return self.gui.open_surface()
         if name in ("surface_close", "gui_surface_close"):
             self.gui.close_surface()
             return True, "test surface closed"
         if name in ("execution_calibrate", "gui_calibrate"):
+            if self._requested_mode == "observation":
+                return False, "Select Live Simulator to calibrate the local test surface."
             return self.gui.calibrate()
         if name == "vision_start":
-            self.gui.stop("Stopped by observation start")
-            self._terminate("Switching to observation", wait=True)
-            ok, message = self.vision.start(options or {})
-            if ok:
-                with self._cond:
-                    self._publish(status="idle", message="Observation mode active; simulator idle.")
-            return ok, message
+            if self.vision.snapshot().get("status") in ("connecting", "live", "replay"):
+                return False, "Disconnect the current capture before changing its source."
+            return self._transition("observation", lambda: self.vision.start(options))
         if name == "vision_stop":
-            ok, message = self.vision.stop()
-            with self._cond:
-                self._publish(status="idle", message="Simulator idle. Observation stopped.")
-            return ok, message
+            return self.vision.stop()
         if name == "speed":
             try:
                 value = float(speed)
@@ -303,20 +472,12 @@ class LiveSession:
         if self.net is None:
             return False, self.load_error or "checkpoint not loaded"
 
-        if name == "start":
-            if self.vision.snapshot().get("status") in ("connecting", "live", "replay"):
-                return False, "stop real-game observation before starting the simulator"
-            if self.gui.snapshot().get("running"):
-                return False, "stop GUI execution before starting the direct simulator"
-            with self._cond:
-                if self._run and self._run.thread and self._run.thread.is_alive():
-                    return False, "a match is already active"
-            self._launch(restarting=False)
-            return True, "started"
-        if name in ("restart", "new"):
-            self._terminate("Restarting", wait=True)
-            self._launch(restarting=True)
-            return True, "restarted"
+        if name in ("start", "restart", "new"):
+            def start_simulator():
+                if name != "start" and not self._terminate("Restarting", wait=True):
+                    return False, "Simulator is still stopping."
+                return self._launch(restarting=name != "start")
+            return self._transition("simulator", start_simulator)
         if name == "pause":
             with self._cond:
                 if not (self._run and self._run.thread and self._run.thread.is_alive()):
@@ -335,10 +496,7 @@ class LiveSession:
         if name in ("stop", "emergency"):
             label = "Stopped" if name == "stop" else "Emergency stop"
             if name == "emergency":
-                try:
-                    self.gui.emergency()
-                except Exception:
-                    pass
+                self.gui.stop(label, close_surface=True)
             self._terminate(label, wait=True)
             return True, "stopped"
         if name == "execution_reset":
@@ -348,28 +506,34 @@ class LiveSession:
 
     def _launch(self, restarting):
         with self._cond:
+            if self._run and self._run.thread and self._run.thread.is_alive():
+                return False, "a match is already active"
             self._run_counter += 1
             run = _Run(self._run_counter)
             self._run = run
             self._latencies = []
             self.state = self._idle_state(
                 "Restarting a fresh match..." if restarting else "Match starting...")
-            self.state.update(status="running", runId=run.id)
+            self.state.update(
+                status="running", runId=run.id,
+                matchId=f"sim-{run.id}", startedAt=time.time())
             thread = threading.Thread(target=self._worker, args=(run,),
                                       name=f"live-match-{run.id}", daemon=True)
             run.thread = thread
             thread.start()
+        return True, "started"
 
     def _terminate(self, label, wait):
         with self._cond:
             run = self._run
             if not (run and run.thread and run.thread.is_alive()):
-                return
+                return True
             run.stop.set()
             self._cond.notify_all()
             thread = run.thread
         if wait:
             thread.join(timeout=5.0)
+            return not thread.is_alive()
         else:
             with self._cond:
                 self._publish(status="stopped", message=f"{label}. Match halted.")
@@ -463,11 +627,19 @@ class LiveSession:
                 self._latencies.append(inference_ms)
                 latency = statistics.median(self._latencies[-50:])
 
+                tick_now = int(env.get_current_tick())
                 decision = {
-                    "tick": int(env.get_current_tick()),
+                    "id": decisions,
+                    "matchId": f"sim-{run.id}",
+                    "frameId": tick_now,
+                    "observationTimestamp": round(time.time(), 3),
+                    "at": time.strftime("%H:%M:%S"),
+                    "tick": tick_now,
                     "cardId": card_id,
                     "cardName": "Wait" if wait else card_name(card_id),
                     "x": x, "y": y, "slot": index,
+                    "tile": None if wait else [round(x, 2), round(y, 2)],
+                    "probability": round(float(probs[index]), 5) if index < len(probs) else 0.0,
                     "accepted": accepted,
                     "reason": "" if accepted or wait else (reason or "engine rejected"),
                     "wait": wait,
@@ -509,7 +681,7 @@ class LiveSession:
                         paused = run.paused
                     if paused:
                         break
-                    time.sleep(min(0.03, until - time.perf_counter()))
+                    time.sleep(max(0.0, min(0.03, until - time.perf_counter())))
 
             if run.stop.is_set():
                 with self._cond:
@@ -531,6 +703,20 @@ class LiveSession:
                     self.state.update(status="stopped",
                                       message="Stopped. Press Start AI to play again.",
                                       result="Stopped")
+
+    def close(self):
+        try:
+            self._terminate("Shutdown", wait=True)
+        except Exception:
+            pass
+        try:
+            self.vision.stop()
+        except Exception:
+            pass
+        try:
+            self.gui.close()
+        except Exception:
+            pass
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -557,7 +743,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def _stream(self):
-        """MJPEG: raw gameplay pixels, independent of detector latency."""
+        """MJPEG: raw gameplay pixels pushed cleanly independent of detector latency."""
+        vision = self.server.session.vision
+        requested = parse_qs(urlsplit(self.path).query).get("session", [None])[0]
+        current_id, status = vision.stream_state()
+        session_id = requested or current_id
+        if session_id != current_id or status not in ("connecting", "live", "replay"):
+            self._json({"error": "capture session is unavailable"}, 404)
+            return
         boundary = b"elixirmindframe"
         self.send_response(200)
         self.send_header("Content-Type",
@@ -565,19 +758,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
-        last = None
+        last_seq = None
+        last_sent_at = 0.0
+        self.connection.settimeout(3.0)
         try:
             while True:
-                frame = self.server.session.vision.jpeg()
-                if frame is not None and frame is not last:
+                frame, seq = vision.wait_jpeg(last_seq, timeout=0.5, session_id=session_id)
+                if frame is None:
+                    current_id, status = vision.stream_state()
+                    if current_id != session_id or status not in ("connecting", "live", "replay"):
+                        break
+                    continue
+                now = time.perf_counter()
+                if seq != last_seq or (now - last_sent_at) >= 1.0:
                     self.wfile.write(b"--" + boundary + b"\r\n")
                     self.wfile.write(b"Content-Type: image/jpeg\r\n")
                     self.wfile.write(b"Content-Length: " + str(len(frame)).encode() + b"\r\n\r\n")
                     self.wfile.write(frame)
                     self.wfile.write(b"\r\n")
                     self.wfile.flush()
-                    last = frame
-                time.sleep(1.0 / 30.0)
+                    last_seq = seq
+                    last_sent_at = now
+                if vision.stream_state()[1] == "replay_end":
+                    break
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return
         finally:
@@ -603,9 +806,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif route == "/api/state":
             self._json(self.server.session.snapshot())
         elif route == "/api/health":
-            self._json({"ok": True, "checkpoint": self.server.session.checkpoint})
+            self._json({"ok": True, "application": "elixirmind-live",
+                        "checkpoint": os.path.basename(self.server.session.checkpoint)})
         elif route == "/api/video.jpg":
-            frame = self.server.session.vision.jpeg()
+            vision = self.server.session.vision
+            requested = parse_qs(urlsplit(self.path).query).get("session", [None])[0]
+            frame = vision.jpeg() if not requested or vision.stream_state()[0] == requested else None
             if frame is None:
                 self._json({"error": "no frame captured yet"}, 404)
             else:
@@ -613,7 +819,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif route == "/api/stream.mjpg":
             self._stream()
         elif route == "/api/windows":
-            self._json({"windows": discover_windows()})
+            windows = discover_windows()
+            desktop = current_desktop_name()
+            warning = ""
+            if not windows and desktop.lower() not in ("", "default", "unknown"):
+                warning = (
+                    f"Server is running on isolated desktop '{desktop}', not 'Default'. "
+                    "Launch .\\play.ps1 from your regular desktop PowerShell to "
+                    "discover and capture Clash Royale."
+                )
+            self._json({"windows": windows, "desktop": desktop, "warning": warning})
         elif route == "/api/recordings":
             self._json({"recordings": discover_recordings()})
         elif route == "/api/execution":
@@ -621,7 +836,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif route == "/api/execution/preview":
             self._json(self._execution_preview())
         elif route == "/api/gui_surface/state":
-            self._json(self.server.session.gui.snapshot())
+            self._json(self.server.session.gui_surface_snapshot())
         elif route == "/favicon.ico":
             self.send_response(204)
             self.end_headers()
@@ -649,9 +864,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.split("?", 1)[0]
+        origin = self.headers.get("Origin")
+        if (self.headers.get_content_type() != "application/json" or
+                origin is not None and origin != f"http://127.0.0.1:{self.server.server_port}"):
+            self._json({"ok": False, "message": "Use the local dashboard URL for commands."}, 403)
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 65_536:
+                raise ValueError("invalid command length")
             payload = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("expected a JSON object")
         except (ValueError, json.JSONDecodeError):
             self._json({"ok": False, "error": "invalid JSON body"}, 400)
             return
@@ -663,14 +887,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             ok, message = self.server.session.gui.surface.accept_click(payload)
             self._json({"ok": ok, "message": message}, status=200 if ok else 403)
             return
+        if route == "/api/gui_surface/armed":
+            ok, message = self.server.session.gui.surface.acknowledge_action(payload)
+            self._json({"ok": ok, "message": message}, status=200 if ok else 403)
+            return
         if route == "/api/gui_surface/close":
-            # The surface owns its process; nothing to cancel here.  Drop the
-            # stale calibration target so no later action can click it.
-            self.server.session.gui.surface.process = None
+            # Keep the handle until the child exits so a replacement cannot overlap it.
             self._json({"ok": True})
             return
         if route != "/api/command":
             self._json({"error": "not found"}, 404)
+            return
+        if (not isinstance(payload.get("command"), str) or
+                payload.get("options") is not None and not isinstance(payload["options"], dict)):
+            self._json({"ok": False, "message": "Invalid command or options."}, 400)
             return
         ok, message = self.server.session.command(
             payload.get("command"), payload.get("speed"), payload.get("options"))
@@ -688,7 +918,7 @@ def main():
     parser.add_argument("--max-ticks", type=int, default=3600)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--port", type=int, default=8770)
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", choices=("127.0.0.1",), default="127.0.0.1")
     parser.add_argument("--page", default=DEFAULT_PAGE)
     parser.add_argument("--open", action="store_true",
                         help="open the dashboard in the default browser")
@@ -727,11 +957,7 @@ def main():
     except KeyboardInterrupt:
         print("\nshutting down")
     finally:
-        session.command("stop")
-        try:
-            session.gui.close_surface()
-        except Exception:
-            pass
+        session.close()
         server.server_close()
 
 

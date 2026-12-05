@@ -23,7 +23,7 @@ import ctypes
 import ctypes.wintypes
 import json
 import math
-import queue
+import os
 import statistics
 import sys
 import threading
@@ -49,12 +49,18 @@ from capture.frames import RecordingSource  # noqa: E402
 from capture.window import WindowSource  # noqa: E402
 from clashroyalebuildabot.constants import SCREENSHOT_HEIGHT, SCREENSHOT_WIDTH  # noqa: E402
 from clashroyalebuildabot.detectors.detector import Detector  # noqa: E402
+from clashroyalebuildabot.namespaces import State  # noqa: E402
 from contracts import Phase  # noqa: E402
 from live.adapter import build_game_state  # noqa: E402
+from live.clock_ocr import MatchClockTracker  # noqa: E402
+from live.deck_hand import CardEmbedderHandDetector, DeckHandDetector  # noqa: E402
+from live.match_state import MatchState  # noqa: E402
 from live.mvp_loop import DECK  # noqa: E402
+from python_ai.deck import SHIPPED_DECK  # noqa: E402
 from live.opponent_cycle import OpponentCycle  # noqa: E402
 from live.opponent_state import OpponentStateEstimator  # noqa: E402
-from python_ai.models.perception_encoder import OBSERVATION_SIZE, SPATIAL_SIZE, encode  # noqa: E402
+from live.tower_hp import TEMPLATE_FRAME_SIZE, TowerHpTracker  # noqa: E402
+from python_ai.models.perception_encoder import OBSERVATION_SIZE, SPATIAL_SIZE, card_table, encode  # noqa: E402
 from python_ai.models.policy_io import LSTM_HIDDEN  # noqa: E402
 from python_ai.search.search import greedy_from_logits, policy_head  # noqa: E402
 from live.execution import validate_live_decision  # noqa: E402
@@ -63,11 +69,31 @@ CE = clash_royale_env.ClashRoyaleEnv
 SHIPPED_DECK = list(__import__("python_ai.deck", fromlist=["SHIPPED_DECK"]).SHIPPED_DECK)
 
 # Only windows that plausibly render Clash Royale are listed.  The dashboard
-# must not invite the operator to capture unrelated desktop applications.
+# itself and browsers are explicitly excluded so self-capture cannot occur.
 WINDOW_HINTS = ("clash royale", "bluestacks", "ldplayer", "mumu", "nox",
                 "genymotion", "google play games", "android")
+EXCLUDED_WINDOW_HINTS = (
+    "elixirmind",
+    "microsoft edge",
+    "google chrome",
+    "mozilla firefox",
+    "brave",
+    "opera",
+    "visual studio",
+    "antigravity",
+    "powershell",
+    "command prompt",
+    "windows terminal",
+)
 RECORDING_ROOTS = (ROOT / "integration" / "battle_validation", ROOT / "runs")
 MAX_COMMENTARY = 14
+
+
+def is_excluded_window_title(title: str) -> bool:
+    low = (title or "").strip().lower()
+    if not low:
+        return True
+    return any(bad in low for bad in EXCLUDED_WINDOW_HINTS)
 
 
 def card_info(card_id):
@@ -79,9 +105,29 @@ def card_info(card_id):
         return {"id": int(card_id), "name": f"card {card_id}", "cost": 0.0}
 
 
+def current_desktop_name() -> str:
+    """Return the active Win32 desktop name for this thread (e.g. 'Default')."""
+    if not hasattr(ctypes, "windll"):
+        return "unknown"
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        h_desk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
+        if not h_desk:
+            return "unknown"
+        buf = ctypes.create_unicode_buffer(256)
+        needed = ctypes.c_ulong(0)
+        if user32.GetUserObjectInformationW(h_desk, 2, buf, 512, ctypes.byref(needed)):
+            return buf.value or "unknown"
+    except Exception:
+        pass
+    return "unknown"
+
+
 def discover_windows():
-    """Visible top-level windows related to game rendering, with client size."""
+    """Visible top-level windows related to game rendering, excluding browsers and this UI."""
     user32 = ctypes.windll.user32
+    self_pid = os.getpid()
     found = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
@@ -94,24 +140,35 @@ def discover_windows():
         buffer = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, buffer, length + 1)
         title = buffer.value.strip()
-        if not title:
+        if not title or is_excluded_window_title(title):
             return True
         if not any(hint in title.lower() for hint in WINDOW_HINTS):
             return True
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if int(pid.value) == self_pid:
+            return True
+        minimized = bool(user32.IsIconic(hwnd))
         rect = ctypes.wintypes.RECT()
         try:
             user32.GetWindowRect(hwnd, ctypes.byref(rect))
             width, height = rect.right - rect.left, rect.bottom - rect.top
         except Exception:
             width = height = 0
-        pid = ctypes.c_ulong()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        found.append({"title": title, "width": int(width), "height": int(height),
-                      "pid": int(pid.value)})
+        if not minimized and (width < 200 or height < 240):
+            return True
+        found.append({"title": title, "hwnd": int(hwnd), "width": int(width),
+                      "height": int(height), "pid": int(pid.value),
+                      "minimized": minimized})
         return True
 
     user32.EnumWindows(callback, 0)
-    found.sort(key=lambda row: ("clash" not in row["title"].lower(), row["title"]))
+    found.sort(key=lambda row: (
+        row["minimized"],
+        not row["title"].lower().startswith("clash royale"),
+        "clash" not in row["title"].lower(),
+        row["title"],
+    ))
     return found
 
 
@@ -187,14 +244,29 @@ class VisionSession:
         self.device = torch.device(device)
         self.checkpoint = checkpoint
         self._lock = threading.RLock()
+        self._frame_cond = threading.Condition()
+        self._jpeg_cond = threading.Condition()
         self._stop = threading.Event()
         self._threads = []
         self._capture_done = threading.Event()
         self._source = None
-        self._frame_queue = queue.Queue(maxsize=1)
+        self._target_hwnd = None
+        self._session_seq = 0
+        self._session_id = "obs-0"
+        self._frame_seq = 0
         self._latest_frame = None
+        self._latest_captured_at = None
         self._latest_jpeg = None
         self._jpeg_seq = 0
+        self._stream_stamps = deque(maxlen=90)
+        self._jpeg_captured_at = None
+        self._detector_cache = None
+        self._perception_status = "idle"
+        self._perception_error = None
+        self._stage_ms = {name: deque(maxlen=40) for name in (
+            "preprocessing", "onnx", "postprocessing", "hud", "tracking", "reconstruction", "observationAge")}
+        self._match_id = None
+        self._match_counter = 0
         self._pending_detection = 0
         self._status = "idle"
         self._message = "Real-game observation is off."
@@ -202,8 +274,8 @@ class VisionSession:
             "kind": "window",
             "window": "",
             "recording": "",
-            "detector": "pbatch",
-            "detectionFps": 2.0,
+            "detector": "auto",
+            "detectionFps": 5.0,
             "videoFps": 30.0,
             "playbackSpeed": 2.0,
             "videoWidth": 0,
@@ -216,11 +288,21 @@ class VisionSession:
                 if isinstance(saved, dict):
                     self._config.update({k: saved[k] for k in self._config
                                          if k in saved})
+                    if float(self._config.get("detectionFps") or 0.0) <= 2.0:
+                        self._config["detectionFps"] = 5.0
+                    if is_excluded_window_title(self._config.get("window", "")):
+                        self._config["window"] = ""
         except Exception:
             pass
 
+        self._active_config = None
         self._screen = "unknown"
         self._in_match = False
+        self._match_state = None
+        self._tower_hp = None
+        self._clock_tracker = MatchClockTracker()
+        self._trained_deck = {int(c) for c in SHIPPED_DECK}
+        self._card_detector = None
         self._match_t0 = None
         self._capture_stamps = deque(maxlen=90)
         self._detect_stamps = deque(maxlen=40)
@@ -244,6 +326,7 @@ class VisionSession:
         self._cycle = OpponentCycle()
         self._towers = []
         self._hand = []
+        self._hand_backend = "crbab"
         self._elixir = 0.0
         self._timer = {"secondsRemaining": 180.0, "elapsed": 0.0, "estimated": True}
         self._observation = self._empty_observation()
@@ -257,6 +340,8 @@ class VisionSession:
         self._last_wall_ms = None
         self._black_frames = 0
         self._black = False
+        self._minimized = False
+        self._window_idle = False
         self._stalled_since = None
 
     # ------------------------------------------------------------------ state
@@ -271,48 +356,79 @@ class VisionSession:
     def snapshot(self):
         with self._lock:
             now = time.perf_counter()
+            config = self._active_config or self._config
             frame_age = None
-            if self._latest_frame is not None:
-                frame_age = (now - self._latest_frame[0]) * 1000.0
-            stalled = bool(frame_age is not None and frame_age > 2500
-                           and self._status in ("live", "replay"))
+            if self._latest_captured_at is not None:
+                frame_age = (now - self._latest_captured_at) * 1000.0
+            with self._jpeg_cond:
+                jpeg_avail = self._latest_jpeg is not None
+                jpeg_seq = self._jpeg_seq
+                stream_fps = self._fps(self._stream_stamps)
+                stream_age = (now - self._jpeg_captured_at) * 1000 if self._jpeg_captured_at is not None else None
+            stalled = bool(
+                self._status in ("live", "replay")
+                and (self._minimized or self._black or (
+                    frame_age is not None and frame_age > 3500 and not self._window_idle))
+            )
             last_frame_at = None
             if self._last_frame_epoch is not None:
                 last_frame_at = time.strftime(
                     "%H:%M:%S", time.localtime(self._last_frame_epoch))
                 last_frame_at += f".{int((self._last_frame_epoch % 1) * 1000):03d}"
+            env_kind = ("recorded-replay-analysis"
+                        if config.get("kind") == "recording"
+                        else "official-game-read-only")
+            stale = bool(
+                self._status == "live"
+                and frame_age is not None and frame_age > 2000.0
+                and not self._window_idle and not self._minimized
+            )
             return {
+                "sessionId": self._session_id,
+                "matchId": self._match_id,
                 "status": self._status,
                 "message": self._message,
-                "mode": "observation" if self._status not in ("idle",) else "idle",
-                "config": dict(self._config),
+                "mode": "observation" if self._status not in ("idle", "stopped", "error") else "idle",
+                "environment": env_kind,
+                "executionTarget": "none (read-only observation)",
+                "config": dict(config),
                 "screen": self._screen,
                 "inMatch": self._in_match,
                 "result": self._result,
                 "video": {
-                    "available": self._latest_jpeg is not None,
+                    "available": jpeg_avail,
                     "width": self._video_width, "height": self._video_height,
-                    "fps": round(self._fps(self._capture_stamps), 1),
-                    "frameAgeMs": round(frame_age, 1) if frame_age is not None else None,
+                    "fps": round(stream_fps, 1),
+                    "frameAgeMs": round(stream_age, 1) if stream_age is not None else None,
                     "frames": self._frame_count, "dropped": self._drop_count,
-                    "seq": self._jpeg_seq, "stalled": stalled,
+                    "seq": jpeg_seq, "stalled": stalled,
+                    "stale": stale,
+                    "ended": self._status == "replay_end",
+                    "minimized": self._minimized,
+                    "windowIdle": self._window_idle,
                     "black": self._black, "lastFrameAt": last_frame_at,
                     "wallTimeMs": self._last_wall_ms,
-                    "fpsTarget": float(self._config.get("videoFps") or 30),
+                    "fpsTarget": float(config.get("videoFps") or 30),
                 },
                 "capture": {
                     "latencyMs": round(self._median(self._capture_latencies), 1)
                     if self._capture_latencies else None,
                     "fps": round(self._fps(self._capture_stamps), 1),
+                    "frameAgeMs": round(frame_age, 1) if frame_age is not None else None,
                     "source": self._source_label(),
                 },
                 "detection": {
                     "backend": self._actual_backend,
+                    "handBackend": self._hand_backend,
                     "fps": round(self._fps(self._detect_stamps), 1),
                     "latencyMs": round(self._median(self._detect_latencies), 1)
                     if self._detect_latencies else None,
                     "count": self._detections,
                     "unsupported": list(self._unsupported)[:8],
+                    "status": self._perception_status,
+                    "error": self._perception_error,
+                    "stageMedianMs": {name: round(self._median(samples), 2) if samples else None
+                                      for name, samples in self._stage_ms.items()},
                 },
                 "units": list(self._units),
                 "towers": list(self._towers),
@@ -334,9 +450,10 @@ class VisionSession:
             }
 
     def _source_label(self):
-        if self._config["kind"] == "recording":
-            return self._config.get("recording") or "recording"
-        return self._config.get("window") or "window"
+        config = self._active_config or self._config
+        if config["kind"] == "recording":
+            return config.get("recording") or "recording"
+        return config.get("window") or "window"
 
     @staticmethod
     def _fps(stamps):
@@ -350,8 +467,36 @@ class VisionSession:
         return float(statistics.median(values)) if values else 0.0
 
     def jpeg(self):
-        with self._lock:
+        with self._jpeg_cond:
             return self._latest_jpeg
+
+    def stream_state(self):
+        with self._lock:
+            return self._session_id, self._status
+
+    def _wake_streams(self):
+        with self._frame_cond:
+            self._frame_cond.notify_all()
+        with self._jpeg_cond:
+            self._jpeg_cond.notify_all()
+
+    def wait_jpeg(self, last_seq: int | None = None, timeout: float = 0.5, *, session_id=None):
+        """Wait for a newer encoded JPEG, or return current after timeout."""
+        deadline = time.perf_counter() + timeout
+        with self._jpeg_cond:
+            while not self._stop.is_set():
+                if session_id is not None and session_id != self._session_id:
+                    return None, self._jpeg_seq
+                if self._latest_jpeg is not None and (
+                        last_seq is None or self._jpeg_seq != last_seq):
+                    return self._latest_jpeg, self._jpeg_seq
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    return self._latest_jpeg, self._jpeg_seq
+                self._jpeg_cond.wait(min(0.1, remaining))
+            if self._status != "replay_end":
+                return None, self._jpeg_seq
+            return self._latest_jpeg, self._jpeg_seq
 
     def config(self):
         with self._lock:
@@ -361,7 +506,8 @@ class VisionSession:
         with self._lock:
             for key in self._config:
                 if key in options:
-                    self._config[key] = options[key]
+                    val = options[key]
+                    self._config[key] = val
             try:
                 self._config_path.parent.mkdir(parents=True, exist_ok=True)
                 self._config_path.write_text(
@@ -372,34 +518,91 @@ class VisionSession:
 
     # ---------------------------------------------------------------- control
     def start(self, options=None):
-        if options:
-            self.set_config(options)
+        options = options or {}
         with self._lock:
             if any(thread.is_alive() for thread in self._threads):
                 return False, "observation is already running"
-            if self.net is None:
-                return False, "checkpoint is not loaded; shadow inference unavailable"
-            config = dict(self._config)
+            config = {key: options.get(key, value) for key, value in self._config.items()}
+            if config["kind"] not in ("window", "recording") or config["detector"] not in ("auto", "original", "pbatch"):
+                return False, "Select a valid source kind and detector."
+            if config["kind"] == "window" and config.get("window") and is_excluded_window_title(str(config["window"])):
+                return False, "Select a game window from Refresh Sources."
+            try:
+                config["windowHwnd"] = int(options["windowHwnd"]) if options.get("windowHwnd") else None
+                for key, bounds in {"detectionFps": (0.25, 15), "videoFps": (1, 60),
+                                    "playbackSpeed": (0.25, 8), "videoWidth": (0, 1920)}.items():
+                    config[key] = float(config[key])
+                    if not bounds[0] <= config[key] <= bounds[1]:
+                        return False, f"{key} is outside the supported range."
+            except (TypeError, ValueError, OverflowError):
+                return False, "Capture settings include an invalid numeric value."
+            self.set_config({key: config[key] for key in self._config})
+            self._active_config = config
             self._stop = threading.Event()
+            self._session_seq += 1
+            self._session_id = f"obs-{self._session_seq}"
+            self._match_id = None
+            self._match_counter = 0
             self._status = "connecting"
+            self._perception_status = "starting"
+            self._perception_error = None
             self._message = "Opening the capture source…"
             self._capture_done.clear()
+            self._target_hwnd = None
+            self._frame_seq = 0
+            self._latest_captured_at = None
+            self._screen = "unknown"
+            self._in_match = False
+            self._match_state = None
+            self._tower_hp = None
+            self._clock_tracker.reset()
+            self._match_t0 = None
+            self._opponent = None
+            self._cycle.reset()
+            self._tracks = _Tracks()
+            self._tower_prev = {}
+            self._result = None
+            self._minimized = False
+            self._window_idle = False
+            self._black = False
+            self._black_frames = 0
+            self._stalled_since = None
             self._units = []
             self._towers = []
             self._hand = []
+            self._elixir = 0.0
+            self._timer = {"secondsRemaining": 180.0, "elapsed": 0.0, "estimated": True}
             self._decision = None
+            self._hidden = None
             self._observation = self._empty_observation()
             self._decisions.clear()
             self._decision_count = 0
             self._policy_latencies.clear()
             self._commentary.clear()
-            self._latest_jpeg = None
-            self._latest_frame = None
+            with self._jpeg_cond:
+                self._latest_jpeg = None
+                self._jpeg_seq += 1
+                self._stream_stamps.clear()
+                self._jpeg_captured_at = None
+            with self._frame_cond:
+                self._latest_frame = None
+            self._latest_captured_at = None
             self._video_width = self._video_height = 0
             self._capture_stamps.clear()
             self._detect_stamps.clear()
             self._detect_latencies.clear()
+            for samples in self._stage_ms.values():
+                samples.clear()
+            self._started_at = None
+            self._last_frame_epoch = None
+            self._last_wall_ms = None
+            self._actual_backend = "—"
+            self._hand_backend = "—"
             self._capture_latencies.clear()
+            self._frame_count = 0
+            self._drop_count = 0
+            self._detections = 0
+            self._unsupported = []
             self._comment("session",
                           "Observation session opening. No game input will be sent.",
                           "system")
@@ -410,24 +613,106 @@ class VisionSession:
         return True, "observation starting"
 
     def stop(self):
-        self._stop.set()
-        source = self._source
-        if source is not None:
-            try:
-                source.close()
-            except Exception:
-                pass
-        for thread in list(self._threads):
-            if thread is not threading.current_thread():
-                thread.join(timeout=2.5)
         with self._lock:
+            if not self._threads and self._status in ("idle", "stopped"):
+                return True, "observation already idle"
+        self._stop.set()
+        self._wake_streams()
+        with self._lock:
+            supervisor = self._threads[0] if self._threads else None
+        if supervisor is not None and supervisor is not threading.current_thread():
+            supervisor.join(timeout=4.0)
+        with self._jpeg_cond:
+            self._latest_jpeg = None
+            self._jpeg_seq += 1
+            self._stream_stamps.clear()
+            self._jpeg_captured_at = None
+            self._jpeg_cond.notify_all()
+        with self._frame_cond:
+            self._latest_frame = None
+            self._frame_cond.notify_all()
+        with self._lock:
+            if any(thread.is_alive() for thread in self._threads):
+                self._status = "stopping"
+                self._message = "Waiting for the capture and perception workers to exit."
+                return False, self._message
+            self._source = None
+            self._active_config = None
+            self._target_hwnd = None
             self._threads = []
             self._status = "stopped"
+            self._perception_status = "idle"
+            self._perception_error = None
+            self._match_id = None
+            self._in_match = False
+            self._screen = "unknown"
+            self._minimized = False
+            self._window_idle = False
+            self._latest_captured_at = None
+            self._video_width = self._video_height = 0
+            self._units = []
+            self._towers = []
+            self._hand = []
+            self._elixir = 0.0
+            self._decision = None
+            self._hidden = None
+            self._decision_count = 0
+            self._decisions.clear()
+            self._policy_latencies.clear()
+            self._detect_latencies.clear()
+            self._detect_stamps.clear()
+            self._capture_stamps.clear()
+            self._capture_latencies.clear()
+            self._observation = self._empty_observation()
+            self._result = None
+            self._detections = 0
+            self._unsupported = []
+            self._frame_count = self._drop_count = 0
+            self._last_frame_epoch = self._last_wall_ms = None
+            self._timer = {"secondsRemaining": None, "elapsed": None, "estimated": True}
+            for samples in self._stage_ms.values():
+                samples.clear()
+            self._commentary.clear()
             self._message = "Observation stopped. No input was ever sent."
             self._comment("session", "Observation stopped. No input was sent.", "system")
         return True, "observation stopped"
 
     # ------------------------------------------------------------------- run
+    def _resolve_window_target(self, requested_title: str, requested_hwnd=None) -> tuple[str, int | None]:
+        candidates = discover_windows()
+        title = (requested_title or "").strip()
+        if requested_hwnd:
+            candidates = [row for row in candidates if row["hwnd"] == requested_hwnd]
+            if not candidates:
+                raise RuntimeError("Selected game window closed. Refresh Sources and select it again.")
+        if title:
+            if is_excluded_window_title(title):
+                raise RuntimeError(
+                    "Refusing to capture the dashboard or browser window. "
+                    "Select the Clash Royale game window instead.")
+            matches = [row for row in candidates if row["title"].casefold() == title.casefold()]
+            if len(matches) == 1:
+                row = matches[0]
+                if row.get("minimized"):
+                    raise TimeoutError("The selected game window is minimized. Restore it and reconnect.")
+                return row["title"], int(row["hwnd"])
+            if matches:
+                raise RuntimeError("Several windows share that title. Refresh Sources and select a specific window.")
+            raise RuntimeError(
+                f"Game window {title!r} not found. Refresh sources or open Clash Royale.")
+        if not candidates:
+            desktop = current_desktop_name()
+            if desktop.casefold() not in ("default", "unknown", ""):
+                raise RuntimeError(f"Capture unavailable on desktop {desktop!r}. Launch play.ps1 from regular Windows PowerShell.")
+            raise RuntimeError(
+                "No Clash Royale / emulator window found. Open the game "
+                "or choose a recorded battle instead.")
+        chosen = candidates[0]
+        if chosen.get("minimized"):
+            raise TimeoutError(
+                f"Window {chosen['title']!r} is minimized. Restore it from the taskbar and reconnect.")
+        return chosen["title"], int(chosen["hwnd"])
+
     def _run(self, config):
         try:
             if config["kind"] == "recording":
@@ -438,47 +723,92 @@ class VisionSession:
                     raise FileNotFoundError(f"no manifest.json in {path}")
                 source = RecordingSource(path)
                 self._source_label_text = str(path)
+                self._target_hwnd = None
             else:
-                title = (config.get("window") or "").strip()
-                if not title:
-                    candidates = discover_windows()
-                    if not candidates:
-                        raise RuntimeError(
-                            "No Clash Royale / emulator window found. Open the game "
-                            "or choose a recorded battle instead.")
-                    title = candidates[0]["title"]
-                    with self._lock:
-                        self._config["window"] = title
-                source = WindowSource(title)
+                title, hwnd = self._resolve_window_target(config.get("window") or "", config.get("windowHwnd"))
+                config["window"] = title
+                source = WindowSource(title, window_hwnd=hwnd)
                 self._source_label_text = title
+                self._target_hwnd = hwnd
             self._source = source
             if self._stop.is_set():
                 source.close()
                 return
 
-            detector = self._make_detector(config.get("detector") or "pbatch")
-            self._reference = self._reference_stats()
+            match_state = MatchState()
+            match_state.on_change(self._on_match_change)
+            self._match_state = match_state
+            try:
+                self._tower_hp = TowerHpTracker()
+            except Exception:
+                self._tower_hp = None
+
             with self._lock:
                 self._status = "live" if config["kind"] == "window" else "replay"
                 self._message = ("Capturing the game read-only." if config["kind"] == "window"
                                  else "Replaying the recorded battle read-only.")
                 self._started_at = time.time()
-                self._actual_backend = getattr(self, "_backend_name", "original")
 
             capture = threading.Thread(target=self._capture_loop,
                                        args=(source, config), name="vision-video",
                                        daemon=True)
-            capture.start()
-            self._threads.append(capture)
-            self._perception_loop(detector, config)
+            encoder = threading.Thread(target=self._encode_loop,
+                                       args=(config,), name="vision-encode",
+                                       daemon=True)
+            def start_video():
+                with self._lock:
+                    self._threads.extend([capture, encoder])
+                    capture.start()
+                    encoder.start()
+
+            if config["kind"] == "window":
+                start_video()
+            try:
+                backend = config.get("detector") or "auto"
+                if self._detector_cache and self._detector_cache[0] == backend:
+                    _, detector, self._backend_name, self._hand_backend = self._detector_cache
+                    self._card_detector = detector.card_detector
+                else:
+                    detector = self._make_detector(backend)
+                    self._warmup_pipeline(detector)
+                    self._detector_cache = (backend, detector, self._backend_name, self._hand_backend)
+                self._reference = self._reference_stats()
+                with self._lock:
+                    self._actual_backend = self._backend_name
+                    self._perception_status = "running"
+            except Exception as exc:
+                detector = None
+                with self._lock:
+                    self._perception_status = "error"
+                    self._perception_error = str(exc)
+                    self._comment("perception", f"Perception unavailable: {exc}", "system")
+            if config["kind"] == "recording":
+                start_video()
+            if detector is not None:
+                try:
+                    self._perception_loop(detector, config)
+                except Exception as exc:
+                    with self._lock:
+                        self._perception_status = "error"
+                        self._perception_error = str(exc)
+                        self._decision = None
+                    detector = None
+            if detector is None:
+                while not self._stop.is_set() and not self._capture_done.wait(0.25):
+                    pass
             self._stop.set()
+            self._wake_streams()
             capture.join(timeout=2.0)
+            encoder.join(timeout=2.0)
             with self._lock:
                 if self._status not in ("error", "stopped"):
                     self._status = "replay_end" if config["kind"] == "recording" else "stopped"
                     self._message = ("Recording finished. Last board retained."
                                      if config["kind"] == "recording"
                                      else "Capture stopped.")
+                if self._perception_status != "error":
+                    self._perception_status = "stopped"
+            self._wake_streams()
         except Exception as exc:
             if not self._stop.is_set():
                 with self._lock:
@@ -486,31 +816,88 @@ class VisionSession:
                     detail = str(exc).strip() or type(exc).__name__
                     self._message = f"Capture unavailable: {detail}"
                     self._comment("error", self._message, "system")
-            try:
-                if self._source is not None:
-                    self._source.close()
-            except Exception:
-                pass
+                self._wake_streams()
+        finally:
+            self._stop.set()
+            self._wake_streams()
+            if self._source is not None:
+                self._source.close()
+
+    def _on_match_change(self, in_match: bool):
+        if in_match:
+            wall_ms = self._last_wall_ms if self._last_wall_ms is not None else 0.0
+            self._begin_match(wall_ms)
+            if self._tower_hp is not None:
+                self._tower_hp.reset()
+            self._clock_tracker.reset()
+        else:
+            with self._lock:
+                self._in_match = False
+                self._hidden = None
+                self._decision = None
+                self._units = []
+                self._hand = []
+                if self._tower_hp is not None:
+                    self._tower_hp.reset()
+                self._clock_tracker.reset()
+                self._comment("match", "Battle ended; LSTM state reset.", "system")
+
+    def _warmup_pipeline(self, detector):
+        try:
+            card_table()
+        except Exception:
+            pass
+        try:
+            if hasattr(detector.unit_detector, "warmup"):
+                detector.unit_detector.warmup()
+            if hasattr(detector.card_detector, "warmup"):
+                detector.card_detector.warmup()
+            if self._tower_hp is None:
+                try:
+                    self._tower_hp = TowerHpTracker()
+                except Exception:
+                    self._tower_hp = None
+            if self._opponent is None:
+                self._opponent = OpponentStateEstimator()
+                self._opponent.reset()
+            if self.net is not None:
+                dummy_obs = torch.zeros(1, OBSERVATION_SIZE, dtype=torch.float32,
+                                        device=self.device)
+                dummy_h = (torch.zeros(1, LSTM_HIDDEN, device=self.device),
+                           torch.zeros(1, LSTM_HIDDEN, device=self.device))
+                with torch.no_grad():
+                    cl, ce, sm, _, hn = policy_head(self.net, dummy_obs, dummy_h)
+                    greedy_from_logits(self.net, dummy_obs, cl, ce, sm, hn)
+        except Exception:
+            pass
 
     def _make_detector(self, backend):
         unit_detector = None
         name = "original"
+        ort_threads = min(4, max(2, (os.cpu_count() or 4) // 3))
         if backend in ("pbatch", "auto"):
             try:
                 from live.pbatch_tiles import PBatchTileDetector
-                unit_detector = PBatchTileDetector(threads=2)
+                unit_detector = PBatchTileDetector(threads=ort_threads)
                 name = "pbatch"
             except Exception as exc:
                 if backend == "pbatch":
                     raise RuntimeError(f"PBatch detector unavailable: {exc}") from exc
-        detector = Detector(DECK, onnx_cpu_threads=2, unit_detector=unit_detector)
+        detector = Detector(DECK, onnx_cpu_threads=ort_threads, unit_detector=unit_detector)
+        try:
+            detector.card_detector = CardEmbedderHandDetector(threads=min(2, ort_threads))
+            self._hand_backend = "card_embedder"
+        except Exception:
+            try:
+                detector.card_detector = DeckHandDetector(list(DECK))
+                self._hand_backend = "deck_pool"
+            except Exception:
+                self._hand_backend = "crbab"
+        self._card_detector = detector.card_detector
         self._backend_name = name
         return detector
 
     def _capture_loop(self, source, config):
-        video_fps = max(1.0, float(config.get("videoFps") or 30))
-        min_interval = 1.0 / video_fps
-        last_encode = 0.0
         speed = max(0.25, float(config.get("playbackSpeed") or 1.0))
         try:
             if isinstance(source, RecordingSource):
@@ -523,61 +910,69 @@ class VisionSession:
                             return
                         target = start_wall + (float(row["wall_time_ms"]) - t0) / 1000.0 / speed
                         delay = target - time.perf_counter()
-                        if delay > 0 and self._stop.wait(min(delay, 0.25)):
+                        if delay > 0 and self._stop.wait(delay):
                             return
                         image = cv2.imread(str(source.directory / row["file"]), cv2.IMREAD_COLOR)
                         if image is None:
                             continue
                         captured_at = time.perf_counter()
                         self._publish_frame(image, captured_at, row["wall_time_ms"])
-                        if captured_at - last_encode >= min_interval:
-                            self._encode(image, config)
-                            last_encode = captured_at
                     if not config.get("loop"):
                         return
                 return
 
-            empty_since = None
+            last_paint = time.perf_counter()
             while not self._stop.is_set():
-                frame = source.read_new(timeout_s=1.0)
+                frame = source.read_new(timeout_s=0.05)
                 if frame is None:
-                    if getattr(source, "closed", False):
+                    if getattr(source, "closed", False) or not getattr(source, "window_exists", True):
                         with self._lock:
                             self._status = "error"
                             self._message = ("The game window closed or stopped rendering. "
                                              "Reopen it and connect again.")
                             self._comment("capture", self._message, "system")
+                        self._wake_streams()
                         break
-                    now = time.perf_counter()
-                    if empty_since is None:
-                        empty_since = now
-                    waited = now - empty_since
-                    if waited > 2.5:
+                    if getattr(source, "is_minimized", False):
                         with self._lock:
-                            self._message = ("No new game frames for "
-                                             f"{waited:.0f}s. The window may be minimized "
-                                             "or occluded; restore it to resume.")
-                            self._stalled_since = empty_since
+                            if not self._minimized:
+                                self._minimized = True
+                                self._window_idle = False
+                                self._message = ("The game window is minimized. Restore it from "
+                                                 "the taskbar to resume capture.")
+                                self._comment("capture", self._message, "system")
+                        continue
+                    waited = time.perf_counter() - last_paint
+                    if waited > 1.5:
+                        with self._lock:
+                            self._minimized = False
+                            if not self._window_idle:
+                                self._window_idle = True
+                            if waited > 2.5 and not self._black:
+                                self._message = ("Capturing the game read-only (window idle — "
+                                                 "waiting for game repaint).")
                     continue
-                empty_since = None
-                captured_at = frame.captured_at or time.perf_counter()
+                last_paint = time.perf_counter()
+                captured_at = frame.captured_at or last_paint
                 self._publish_frame(frame.image, captured_at, frame.wall_time_ms)
                 with self._lock:
+                    self._minimized = False
+                    self._window_idle = False
                     if self._stalled_since is not None and not self._black:
                         self._stalled_since = None
+                    if not self._black:
                         self._message = "Capturing the game read-only."
-                if time.perf_counter() - last_encode >= min_interval:
-                    self._encode(frame.image, config)
-                    last_encode = time.perf_counter()
         except Exception as exc:
             if not self._stop.is_set():
                 with self._lock:
                     self._status = "error"
                     self._message = f"Capture failed: {type(exc).__name__}: {exc}"
                     self._comment("error", self._message, "system")
+                self._wake_streams()
             self._stop.set()
         finally:
             self._capture_done.set()
+            self._wake_streams()
 
     def _publish_frame(self, image, captured_at, wall_time_ms):
         # WGC can deliver an all-black surface for a minimized surface on some
@@ -587,12 +982,15 @@ class VisionSession:
             mean = float(image[::8, ::8, :3].mean())
         except Exception:
             mean = 255.0
+        now = time.perf_counter()
         with self._lock:
             self._frame_count += 1
+            seq = self._frame_seq + 1
+            self._frame_seq = seq
             self._video_height, self._video_width = image.shape[:2]
-            self._capture_stamps.append(time.perf_counter())
-            self._capture_latencies.append((time.perf_counter() - captured_at) * 1000.0)
-            self._latest_frame = (captured_at, image, wall_time_ms)
+            self._capture_stamps.append(now)
+            self._capture_latencies.append((now - captured_at) * 1000.0)
+            self._latest_captured_at = captured_at
             self._last_frame_epoch = time.time()
             self._last_wall_ms = wall_time_ms
             if mean < 6.0:
@@ -607,159 +1005,225 @@ class VisionSession:
                 self._message = ("The selected window is delivering black frames. "
                                  "Restore it from the taskbar, keep it rendering, "
                                  "then reconnect. The dashboard itself is never captured.")
-        try:
-            self._frame_queue.put_nowait((captured_at, image, wall_time_ms))
-        except queue.Full:
-            try:
-                self._frame_queue.get_nowait()
-                self._drop_count += 1
-            except queue.Empty:
-                pass
-            try:
-                self._frame_queue.put_nowait((captured_at, image, wall_time_ms))
-            except queue.Full:
-                pass
+        with self._frame_cond:
+            self._latest_frame = (captured_at, image, wall_time_ms, seq)
+            self._frame_cond.notify_all()
 
-    def _encode(self, image, config):
+    def _encode_loop(self, config):
+        video_fps = max(1.0, float(config.get("videoFps") or 30))
+        min_interval = 1.0 / video_fps
+        last_seq = 0
+        last_encode = 0.0
+        while not self._stop.is_set():
+            image = None
+            seq = last_seq
+            with self._frame_cond:
+                while not self._stop.is_set():
+                    latest = self._latest_frame
+                    now = time.perf_counter()
+                    if latest is not None and latest[3] != last_seq:
+                        elapsed = now - last_encode
+                        if elapsed >= min_interval:
+                            captured_at, image = latest[:2]
+                            seq = latest[3]
+                            break
+                        self._frame_cond.wait(min_interval - elapsed)
+                        continue
+                    if self._capture_done.is_set():
+                        return
+                    self._frame_cond.wait(0.25)
+            if self._stop.is_set():
+                return
+            if image is not None:
+                last_encode = time.perf_counter()
+                self._encode(image, config, captured_at)
+                last_seq = seq
+
+    def _encode(self, image, config, captured_at=None):
         width = int(config.get("videoWidth") or 0)
+        target_w = width if width > 0 else 720
         frame = image
-        if width and image.shape[1] > width:
-            scale = width / float(image.shape[1])
-            frame = cv2.resize(image, (width, max(1, int(round(image.shape[0] * scale)))),
+        if image.shape[1] > target_w:
+            scale = target_w / float(image.shape[1])
+            frame = cv2.resize(image, (target_w, max(1, int(round(image.shape[0] * scale)))),
                                interpolation=cv2.INTER_AREA)
         ok, encoded = cv2.imencode(".jpg", frame,
-                                   [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                                   [int(cv2.IMWRITE_JPEG_QUALITY), 78])
         if ok:
-            with self._lock:
+            with self._jpeg_cond:
                 self._latest_jpeg = encoded.tobytes()
                 self._jpeg_seq += 1
+                now = time.perf_counter()
+                self._jpeg_captured_at = now if captured_at is None else captured_at
+                self._stream_stamps.append(now)
+                self._jpeg_cond.notify_all()
 
     # -------------------------------------------------------------- perception
     def _perception_loop(self, detector, config):
         period = 1.0 / max(0.25, float(config.get("detectionFps") or 2.0))
-        last = 0.0
+        last_started = 0.0
+        last_seq = 0
         while not self._stop.is_set():
-            try:
-                item = self._frame_queue.get(timeout=0.3)
-            except queue.Empty:
-                if self._capture_done.is_set():
-                    break
-                continue
-            now = time.perf_counter()
-            if now - last < period:
-                continue
-            last = now
-            captured_at, image, wall_ms = item
-            self._process_frame(detector, image, wall_ms, captured_at)
+            item = None
+            with self._frame_cond:
+                while not self._stop.is_set():
+                    latest = self._latest_frame
+                    now = time.perf_counter()
+                    if latest is not None and latest[3] != last_seq:
+                        since = now - last_started
+                        if since >= period:
+                            item = latest
+                            break
+                        self._frame_cond.wait(min(0.2, period - since))
+                        continue
+                    if self._capture_done.is_set():
+                        return
+                    self._frame_cond.wait(0.25)
+            if item is None or self._stop.is_set():
+                return
+            last_started = time.perf_counter()
+            captured_at, image, wall_ms, seq = item
+            last_seq = seq
+            self._process_frame(detector, image, wall_ms, captured_at, seq)
 
-    def _process_frame(self, detector, image, wall_ms, captured_at):
+    def _process_frame(self, detector, image, wall_ms, captured_at, frame_seq=0):
         started = time.perf_counter()
-        rgb = np.ascontiguousarray(image[:, :, ::-1])
-        native = Image.fromarray(rgb)
-        small = native.resize((SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT), Image.LANCZOS)
-        screen = detector.screen_detector.run(small)
+        small_bgr = cv2.resize(image, (SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT),
+                               interpolation=cv2.INTER_AREA)
+        small_rgb = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2RGB)
+        small_pil = Image.fromarray(small_rgb)
+        screen = detector.screen_detector.run(small_pil)
+        preprocess_done = time.perf_counter()
         screen_name = screen.name
         state = None
-        gs = None
-        report = None
         unsupported = []
-        if screen_name in ("in_game", "end_of_game", "bypass_end_of_game"):
-            state = detector.run(small, screen=screen)
+        unit_stage = {}
+        if screen_name == "in_game":
+            if hasattr(detector.card_detector, "warmup"):
+                cards, ready = detector.card_detector.run(small_rgb)
+            else:
+                cards, ready = detector.card_detector.run(small_pil)
+            unit_started = time.perf_counter()
+            if hasattr(detector.unit_detector, "warmup"):
+                allies, enemies = detector.unit_detector.run(small_rgb)
+            else:
+                allies, enemies = detector.unit_detector.run(small_pil)
+            unit_ms = (time.perf_counter() - unit_started) * 1000
+            unit_stage = getattr(detector.unit_detector, "last_timings", {})
+            numbers = detector.number_detector.run(small_pil)
+            state = State(allies, enemies, numbers, cards, ready, screen)
             unsupported = list(getattr(detector.unit_detector, "last_unsupported", ()))[:10]
         detect_ms = (time.perf_counter() - started) * 1000.0
+
+        prev_in_match = self._in_match
+        in_match = (self._match_state.update(screen_name, wall_time_ms=wall_ms)
+                    if self._match_state is not None
+                    else (screen_name == "in_game"))
 
         with self._lock:
             self._screen = screen_name
             self._detections = len(state.allies) + len(state.enemies) if state else 0
             self._unsupported = unsupported
             self._detect_stamps.append(time.perf_counter())
-            self._detect_latencies.append(detect_ms)
-            if screen_name == "end_of_game":
+            self._stage_ms["preprocessing"].append((preprocess_done - started) * 1000)
+            if state is not None:
+                self._detect_latencies.append(detect_ms)
+                self._stage_ms["hud"].append(max(0, detect_ms - (preprocess_done - started) * 1000 - unit_ms))
+                for name, value in unit_stage.items():
+                    self._stage_ms[name].append(value)
+            if screen_name in ("end_of_game", "bypass_end_of_game"):
                 self._result = "Result screen detected"
-                if self._in_match:
-                    self._in_match = False
+                if prev_in_match and not in_match:
                     self._comment("match", "Result screen detected.", "observed")
             elif screen_name == "lobby":
                 self._result = None
 
-        if state is None or screen_name not in ("in_game", "end_of_game"):
+        if not in_match or state is None:
             with self._lock:
                 self._units = []
                 self._hand = []
-                if self._in_match:
-                    self._in_match = False
-                    self._comment("match", "Battle left; observation paused until the arena returns.",
-                                  "system")
+                self._decision = None
+                if screen_name == "lobby":
+                    self._towers = []
+                    self._elixir = 0.0
+                    self._timer = {"secondsRemaining": None, "elapsed": None, "estimated": True}
+                    self._observation = self._empty_observation()
             return
 
-        in_game = screen_name == "in_game"
-        if in_game and not self._in_match:
-            self._begin_match(wall_ms)
-        if in_game:
-            elapsed = max(0.0, (wall_ms - self._match_t0) / 1000.0) if self._match_t0 is not None else 0.0
-            tick = int(round(elapsed * 10))
-            phase = self._phase(elapsed)
-            gs, report = build_game_state(
-                state, rgb, np.asarray(small), seconds_elapsed=elapsed,
-                phase=phase, frame_index=int(wall_ms), wall_time_ms=wall_ms)
-            estimate = None
-            try:
-                if self._opponent is None:
-                    self._opponent = OpponentStateEstimator()
-                    self._opponent.reset()
-                estimate = self._opponent.update(gs.units, tick=tick,
-                                                 frame_index=int(wall_ms),
-                                                 wall_time_ms=wall_ms, phase=phase)
-                self._cycle.record_new(estimate.new_deployments)
-                for event in estimate.new_deployments:
-                    self._comment("units", self._deployment_text(event), "observed")
-            except Exception as exc:
-                self._comment("tracker", f"Opponent tracker unavailable: {exc}", "system")
+        reconstruction_started = time.perf_counter()
+        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        fallback_elapsed = max(0.0, (wall_ms - self._match_t0) / 1000.0) if self._match_t0 is not None else 0.0
+        timer = self._clock_tracker.update(image, wall_ms, fallback_elapsed=fallback_elapsed)
+        elapsed = float(timer["elapsed"])
+        tick = int(round(elapsed * 10))
+        phase = self._phase(elapsed)
+        gs, _report = build_game_state(
+            state, rgb, small_rgb, seconds_elapsed=elapsed,
+            phase=phase, frame_index=int(wall_ms), wall_time_ms=wall_ms,
+            tower_hp=self._tower_hp)
+        if self._tower_hp is not None and rgb.shape[:2] != (TEMPLATE_FRAME_SIZE[1], TEMPLATE_FRAME_SIZE[0]):
+            aspect = rgb.shape[1] / max(1.0, rgb.shape[0])
+            if 0.48 <= aspect <= 0.65:
+                tower_rgb = cv2.resize(rgb, TEMPLATE_FRAME_SIZE, interpolation=cv2.INTER_AREA)
+                fallback = {k: getattr(gs, k) for k in self._tower_hp.boxes}
+                gs = replace(gs, **self._tower_hp.read(tower_rgb, fallback))
 
-            raw = self._raw_units(state)
-            now = time.perf_counter()
-            raw = self._tracks.update(raw, now)
-            self._update_units(raw, gs)
-            towers = self._tower_payload(gs)
-            hand = [card_info(cid) for cid in gs.my_hand if cid is not None]
-            timer = {"secondsRemaining": max(0.0, 180.0 - elapsed),
-                     "elapsed": elapsed, "estimated": True}
-            observation = self._observation_payload(gs, raw)
-            with self._lock:
-                self._in_match = True
-                self._towers = towers
-                self._hand = hand
-                self._elixir = float(gs.my_elixir)
-                self._timer = timer
-                self._observation = observation
-                self._check_tower_delta(towers)
-                if unsupported:
-                    names = ", ".join(sorted({row.get("name", "?") for row in unsupported})[:3])
-                    self._comment("vision", f"Unsupported detector classes present: {names}.",
-                                  "unknown")
-            self._maybe_decide(gs, now)
-            if self._decision is not None:
-                age_ms = round((now - captured_at) * 1000.0, 1)
-                with self._lock:
-                    self._decision["captureAgeMs"] = age_ms
-                    valid, reasons = validate_live_decision(
-                        self._decision, gs, observation=self._observation,
-                        in_match=self._in_match, screen=self._screen,
-                        match_age_ms=age_ms)
-                    self._decision["valid"] = valid
-                    self._decision["validation"] = reasons or ["validated observation"]
-                    self._decision["executionAllowed"] = False
-                    self._decision["executionStatus"] = (
-                        "read-only: official input disabled; authorized target required")
+        tracking_started = time.perf_counter()
+        try:
+            if self._opponent is None:
+                self._opponent = OpponentStateEstimator()
+                self._opponent.reset()
+            estimate = self._opponent.update(gs.units, tick=tick,
+                                             frame_index=int(wall_ms),
+                                             wall_time_ms=wall_ms, phase=phase)
+            self._cycle.record_new(estimate.new_deployments)
+            for event in estimate.new_deployments:
+                self._comment("units", self._deployment_text(event), "observed")
+        except Exception as exc:
+            self._comment("tracker", f"Opponent tracker unavailable: {exc}", "system")
+
+        raw = self._raw_units(state)
+        now = time.perf_counter()
+        raw = self._tracks.update(raw, now)
+        self._update_units(raw, gs)
+        tracking_done = time.perf_counter()
+        towers = self._tower_payload(gs)
+        hand = self._hand_payload(gs)
+        obs_vec = encode(gs, opponent_plays=self._cycle.plays)
+        observation = self._observation_payload(gs, raw, obs=obs_vec)
+        with self._lock:
+            self._stage_ms["tracking"].append((tracking_done - tracking_started) * 1000)
+            self._stage_ms["reconstruction"].append((tracking_started - reconstruction_started + time.perf_counter() - tracking_done) * 1000)
+            self._stage_ms["observationAge"].append((time.perf_counter() - captured_at) * 1000)
+            self._in_match = True
+            self._towers = towers
+            self._hand = hand
+            self._elixir = float(gs.my_elixir)
+            self._timer = timer
+            self._observation = observation
+            self._check_tower_delta(towers)
+            if unsupported:
+                names = ", ".join(sorted({row.get("name", "?") for row in unsupported})[:3])
+                self._comment("vision", f"Unsupported detector classes present: {names}.",
+                              "unknown")
+        self._maybe_decide(gs, now, obs=obs_vec, frame_seq=frame_seq,
+                           captured_at=captured_at, vision_ms=detect_ms, hand_cards=hand)
 
     def _begin_match(self, wall_ms):
         with self._lock:
             self._match_t0 = wall_ms
+            self._clock_tracker.reset()
             self._in_match = True
             self._tower_prev = {}
-            self._hidden = (torch.zeros(1, LSTM_HIDDEN), torch.zeros(1, LSTM_HIDDEN))
+            self._hidden = None
             self._last_decision_at = 0.0
             self._decision = None
+            self._match_counter += 1
+            self._match_id = f"{self._session_id}-match-{self._match_counter}"
+            self._decision_count = 0
+            self._decisions.clear()
+            self._policy_latencies.clear()
+            self._tracks = _Tracks()
             self._opponent = OpponentStateEstimator()
             self._opponent.reset()
             self._cycle.reset()
@@ -840,11 +1304,51 @@ class VisionSession:
             })
         return out
 
-    def _observation_payload(self, gs, raw):
-        obs = encode(gs, opponent_plays=self._cycle.plays)
+    def _hand_payload(self, gs):
+        reads = getattr(self._card_detector, "last_reads", None) or ()
+        hand = []
+        for idx, cid in enumerate(gs.my_hand):
+            read = reads[idx + 1] if len(reads) > idx + 1 else None
+            raw_name = read.card.name if read is not None else ""
+            score = round(float(read.score), 3) if read is not None else None
+            if cid is not None and int(cid) >= 0:
+                info = dict(card_info(int(cid)))
+                in_deck = int(cid) in self._trained_deck
+                info["inDeck"] = in_deck
+                info["supported"] = in_deck
+                info["detectedName"] = raw_name or info["name"]
+                if score is not None:
+                    info["score"] = score
+                hand.append(info)
+            elif raw_name and raw_name != "blank":
+                hand.append({
+                    "id": -1,
+                    "name": self._pretty(raw_name),
+                    "cost": int(getattr(read.card, "cost", 0) or 0) if read is not None else 0,
+                    "inDeck": False,
+                    "supported": False,
+                    "detectedName": raw_name,
+                    "score": score,
+                })
+            else:
+                hand.append({
+                    "id": -1,
+                    "name": "Empty / Cycling" if raw_name == "blank" else "Unknown",
+                    "cost": 0,
+                    "inDeck": False,
+                    "supported": False,
+                    "detectedName": raw_name or "blank",
+                    "score": score,
+                })
+        return hand
+
+    def _observation_payload(self, gs, raw, obs=None):
+        if obs is None:
+            obs = encode(gs, opponent_plays=self._cycle.plays)
         finite = bool(np.isfinite(obs).all())
         nonzero = int(np.count_nonzero(obs))
         hand_ids = [int(c) for c in gs.my_hand if c is not None and int(c) >= 0]
+        off_deck = sum(1 for c in hand_ids if c not in self._trained_deck)
         tower_measured = sum(1 for key in ("own_king", "own_princess_left",
                                            "own_princess_right", "opp_king",
                                            "opp_princess_left", "opp_princess_right")
@@ -855,12 +1359,12 @@ class VisionSession:
             flags.append("non_finite_observation")
         if unknown:
             flags.append(f"{unknown}_unknown_hand_slot(s)")
+        if off_deck:
+            flags.append(f"{off_deck}_off_deck_card(s)")
         if self._unsupported:
             flags.append("unsupported_detected_classes")
         if tower_measured < 6:
             flags.append(f"{6 - tower_measured}_tower_hp_unmeasured")
-        if self._observation.get("oodFraction") is not None:
-            pass
         checks = [
             {"name": "Observation length", "ok": obs.size == OBSERVATION_SIZE,
              "detail": f"{obs.size:,} / {OBSERVATION_SIZE:,} floats"},
@@ -868,6 +1372,9 @@ class VisionSession:
              "detail": "all values finite" if finite else "non-finite value present"},
             {"name": "Hand identified", "ok": unknown == 0,
              "detail": f"{len(hand_ids)}/4 slots identified"},
+            {"name": "Trained deck match", "ok": off_deck == 0,
+             "detail": "matches checkpoint deck" if off_deck == 0
+             else f"{off_deck}/4 off-deck card(s) — shadow only"},
             {"name": "Tower HP coverage", "ok": tower_measured == 6,
              "detail": f"{tower_measured}/6 measured from screen"},
             {"name": "Detector support", "ok": not self._unsupported,
@@ -881,7 +1388,8 @@ class VisionSession:
         return {
             "size": int(obs.size), "finite": finite, "nonzero": nonzero,
             "spatialNonzero": int(np.count_nonzero(obs[:SPATIAL_SIZE])),
-            "handIdentified": len(hand_ids), "towerMeasured": tower_measured,
+            "handIdentified": len(hand_ids), "offDeckSlots": off_deck,
+            "towerMeasured": tower_measured,
             "unknownHandSlots": unknown,
             "oodFraction": None if ood is None else round(float(ood), 4),
             "referenceSnapshots": 0 if self._reference is None else self._reference["n"],
@@ -932,17 +1440,18 @@ class VisionSession:
         z = np.abs((obs - ref["mean"]) / ref["std"])
         return float(np.mean(z > 6.0))
 
-    def _maybe_decide(self, gs, now):
+    def _maybe_decide(self, gs, now, *, obs=None, frame_seq=0, captured_at=None, vision_ms=None, hand_cards=None):
         if self.net is None:
             return
         with self._lock:
-            if now - self._last_decision_at < 1.0:
+            if now - self._last_decision_at < 0.25:
                 return
             self._last_decision_at = now
             hidden = self._hidden
         if hidden is None:
-            hidden = (torch.zeros(1, LSTM_HIDDEN), torch.zeros(1, LSTM_HIDDEN))
-        obs = encode(gs, opponent_plays=self._cycle.plays)
+            hidden = tuple(torch.zeros(1, LSTM_HIDDEN, device=self.device) for _ in range(2))
+        if obs is None:
+            obs = encode(gs, opponent_plays=self._cycle.plays)
         obs_t = torch.tensor(obs, dtype=torch.float32, device=self.device).unsqueeze(0)
         started = time.perf_counter()
         try:
@@ -954,9 +1463,8 @@ class VisionSession:
             inference_ms = (time.perf_counter() - started) * 1000.0
             probs = torch.softmax(card_logits[0], dim=-1).detach().cpu().numpy()
             hand = list(gs.my_hand)
-            hand_cards = [card_info(c) if c is not None and int(c) >= 0 else
-                          {"id": -1, "name": "Unknown", "cost": 0}
-                          for c in hand]
+            if hand_cards is None:
+                hand_cards = self._hand_payload(gs)
             policy = []
             for index, card in enumerate(hand_cards):
                 policy.append({"slot": index, "name": card["name"],
@@ -969,23 +1477,36 @@ class VisionSession:
             wait = slot >= len(hand_cards)
             chosen_id = (-1 if wait or slot >= len(hand) or hand[slot] is None
                          else int(hand[slot]))
+            chosen_name = "Wait" if wait else (hand_cards[slot]["name"] if slot < len(hand_cards) else "Unknown")
             decision = {
                 "id": self._decision_count + 1,
+                "sessionId": self._session_id,
+                "frameId": int(frame_seq),
+                "observationTimestamp": round(float(gs.wall_time_ms), 1),
                 "at": time.strftime("%H:%M:%S"),
                 "tick": int(round(gs.seconds_elapsed * 10)),
-                "cardName": "Wait" if wait else card_info(chosen_id)["name"],
+                "cardName": chosen_name,
                 "cardId": None if wait or chosen_id < 0 else chosen_id,
                 "x": round(float(x), 2), "y": round(float(y), 2),
+                "tile": None if wait else [round(float(x), 2), round(float(y), 2)],
                 "slot": None if wait else slot,
                 "wait": wait,
                 "stateValue": round(float(value.item()), 4),
                 "inferenceMs": round(inference_ms, 3),
+                "visionMs": round(float(vision_ms), 2) if vision_ms is not None else None,
+                "totalMs": round((float(vision_ms) if vision_ms is not None else 0.0) + inference_ms, 2),
                 "probability": round(float(probs[slot]), 5) if slot < len(probs) else 0.0,
                 "policy": policy, "hand": hand_cards,
                 "shadow": True, "executionAllowed": False,
                 "executionStatus": "read-only: official input disabled",
             }
             with self._lock:
+                age_ms = (time.perf_counter() - captured_at) * 1000 if captured_at is not None else None
+                valid, reasons = validate_live_decision(
+                    decision, gs, observation=self._observation, in_match=self._in_match,
+                    screen=self._screen, match_age_ms=age_ms)
+                decision.update(captureAgeMs=round(age_ms, 1) if age_ms is not None else None,
+                                valid=valid, validation=reasons, matchId=self._match_id)
                 self._hidden = hidden_next
                 self._decision = decision
                 self._decision_count += 1

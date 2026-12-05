@@ -322,3 +322,188 @@ class DeckHandDetector:
         """
         return [i for i, w in enumerate(hand_windows)
                 if w.colour > GREY_STD_THRESHOLD]
+
+
+DEFAULT_EMBEDDER_MODEL = _ROOT / "models" / "external" / "pbatch" / "card_embedder.onnx"
+DEFAULT_EMBEDDER_BANK = _ROOT / "models" / "external" / "pbatch" / "card_embeddings.npz"
+MIN_EMBED_SCORE = 0.58
+
+
+def _resolve_embed_card(raw_name: str, by_norm: dict[str, Card]) -> tuple[Card, bool]:
+    """Map an embedding bank label to a CRBAB `Card` without guessing."""
+    import re  # noqa: PLC0415
+
+    name = str(raw_name or "").strip()
+    if not name or name == "blank" or name.startswith("blank_"):
+        return Cards.BLANK, True
+    normed = re.sub(r"[^a-z0-9]", "", name.lower())
+    if normed in by_norm:
+        return by_norm[normed], False
+    base = re.sub(r"_(ev\d+|star\d+)$", "", name.lower())
+    base_norm = re.sub(r"[^a-z0-9]", "", base)
+    if base_norm in by_norm:
+        return by_norm[base_norm], False
+    return Card(name, False, 0, [], -1), False
+
+
+class CardEmbedderHandDetector:
+    """Open-set hand recognition using PBatch's `card_embedder.onnx` + bank.
+
+    Unlike `DeckHandDetector`, this identifies cards outside any fixed 8-card
+    pool (e.g. Knight, Firecracker, Mini P.E.K.K.A) instead of clamping them
+    to `Cards.BLANK` (`Unknown`), while letting downstream policy guards flag
+    off-deck cards honestly rather than substituting another card.
+    """
+
+    def __init__(
+        self,
+        model_path: Path | str | None = None,
+        bank_path: Path | str | None = None,
+        *,
+        threads: int = 2,
+        min_score: float = MIN_EMBED_SCORE,
+    ):
+        import re  # noqa: PLC0415
+        import onnxruntime as ort  # noqa: PLC0415
+
+        self.model_path = Path(model_path) if model_path else DEFAULT_EMBEDDER_MODEL
+        self.bank_path = Path(bank_path) if bank_path else DEFAULT_EMBEDDER_BANK
+        if not self.model_path.is_file():
+            raise FileNotFoundError(f"missing card_embedder.onnx at {self.model_path}")
+        if not self.bank_path.is_file():
+            raise FileNotFoundError(f"missing card_embeddings.npz at {self.bank_path}")
+
+        self.min_score = float(min_score)
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts.intra_op_num_threads = max(1, int(threads))
+        opts.inter_op_num_threads = 1
+        self.sess = ort.InferenceSession(
+            str(self.model_path), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+        self._input_name = self.sess.get_inputs()[0].name
+
+        bank = np.load(self.bank_path)
+        raw_names = [str(n) for n in bank["names"]]
+        vecs = np.asarray(bank["vectors"], dtype=np.float32)
+        vecs /= np.maximum(np.linalg.norm(vecs, axis=-1, keepdims=True), 1e-6)
+        self._vectors = vecs
+        self._names = raw_names
+
+        by_norm: dict[str, Card] = {}
+        for card in vars(Cards).values():
+            if isinstance(card, Card) and card is not Cards.BLANK:
+                by_norm[re.sub(r"[^a-z0-9]", "", card.name.lower())] = card
+
+        resolved = [_resolve_embed_card(n, by_norm) for n in raw_names]
+        self._cards = [c for c, _ in resolved]
+        self._is_blank = np.array([b for _, b in resolved], dtype=bool)
+        self.last_reads: tuple[SlotRead, ...] = ()
+
+    def warmup(self) -> None:
+        dummy = np.zeros((5, 72, 56, 3), dtype=np.uint8)
+        self.sess.run(None, {self._input_name: dummy})
+
+    def _embed_batch(self, rgb_crops: list[np.ndarray]) -> np.ndarray:
+        batch = np.stack(
+            [cv2.resize(crop, (56, 72), interpolation=cv2.INTER_AREA) for crop in rgb_crops],
+            axis=0,
+        ).astype(np.uint8, copy=False)
+        emb = self.sess.run(None, {self._input_name: batch})[0]
+        emb = np.asarray(emb, dtype=np.float32)
+        emb /= np.maximum(np.linalg.norm(emb, axis=-1, keepdims=True), 1e-6)
+        return emb @ self._vectors.T
+
+    def _slot_stats(self, rgb: np.ndarray, bgr: np.ndarray) -> tuple[list[np.ndarray], list[bool], list[float], list[bool]]:
+        crops_rgb: list[np.ndarray] = []
+        badges: list[bool] = []
+        colours: list[float] = []
+        presents: list[bool] = []
+        for x0, y0, x1, y1 in CARD_CONFIG:
+            crop_bgr = bgr[y0:y1, x0:x1]
+            badge = has_cost_badge(crop_bgr)
+            colour = float(np.mean(np.std(crop_bgr.astype(np.float32), axis=2)))
+            present = badge or colour < GREY_STD_THRESHOLD
+            crops_rgb.append(rgb[y0:y1, x0:x1])
+            badges.append(badge)
+            colours.append(colour)
+            presents.append(present)
+        return crops_rgb, badges, colours, presents
+
+    def _pick_from_scores(self, scores: np.ndarray, badge: bool) -> SlotRead:
+        order = np.argsort(scores)[::-1]
+        best_idx = int(order[0])
+        second_idx = int(order[1]) if len(order) > 1 else best_idx
+        best = float(scores[best_idx])
+        second = float(scores[second_idx])
+        if self._is_blank[best_idx] or best < self.min_score:
+            return SlotRead(Cards.BLANK, best, second, badge)
+        return SlotRead(self._cards[best_idx], best, second, badge)
+
+    def run(self, image):
+        if isinstance(image, np.ndarray):
+            rgb = image
+            if rgb.shape[1] != SCREENSHOT_WIDTH or rgb.shape[0] != SCREENSHOT_HEIGHT:
+                rgb = cv2.resize(rgb, (SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT),
+                                 interpolation=cv2.INTER_AREA)
+            if not rgb.flags["C_CONTIGUOUS"]:
+                rgb = np.ascontiguousarray(rgb)
+        else:
+            if image.size != (SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT):
+                image = image.resize((SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT))
+            rgb = np.ascontiguousarray(np.array(image.convert("RGB")))
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        crops_rgb, badges, colours, presents = self._slot_stats(rgb, bgr)
+        sim_matrix = self._embed_batch(crops_rgb)
+
+        # Handle selected/lifted hand slots (`LIFT_SEARCH`) when score dips on live card.
+        lift_indices = []
+        lift_crops = []
+        for i in range(1, len(CARD_CONFIG)):
+            top_idx = int(np.argmax(sim_matrix[i]))
+            if not self._is_blank[top_idx] and float(sim_matrix[i, top_idx]) < 0.72:
+                x0, y0, x1, y1 = CARD_CONFIG[i]
+                h = y1 - y0
+                top = max(0, y0 - 10)
+                lift_indices.append(i)
+                lift_crops.append(rgb[top:top + h, x0:x1])
+        if lift_crops:
+            lifted_sims = self._embed_batch(lift_crops)
+            for idx, l_row in zip(lift_indices, lifted_sims):
+                if float(np.max(l_row)) > float(np.max(sim_matrix[idx])) + 0.04:
+                    sim_matrix[idx] = l_row
+
+        reads: list[SlotRead] = [self._pick_from_scores(sim_matrix[0], badges[0])]
+        # Hand slots 1..4: resolve live non-blank slots without duplicating distinct cards.
+        from scipy.optimize import linear_sum_assignment  # noqa: PLC0415
+
+        live_slots: list[int] = []
+        hand_reads: dict[int, SlotRead] = {}
+        for slot_i in range(1, len(CARD_CONFIG)):
+            top_idx = int(np.argmax(sim_matrix[slot_i]))
+            best = float(sim_matrix[slot_i, top_idx])
+            if (not presents[slot_i] and best < 0.80) or self._is_blank[top_idx] or best < self.min_score:
+                second = float(np.partition(sim_matrix[slot_i], -2)[-2]) if sim_matrix.shape[1] > 1 else 0.0
+                hand_reads[slot_i] = SlotRead(Cards.BLANK, best, second, badges[slot_i])
+            else:
+                live_slots.append(slot_i)
+
+        if live_slots:
+            nonblank_cols = np.where(~self._is_blank)[0]
+            sub = sim_matrix[np.ix_(live_slots, nonblank_cols)]
+            r_ind, c_ind = linear_sum_assignment(-sub)
+            for r, c in zip(r_ind, c_ind):
+                slot_i = live_slots[r]
+                col_idx = int(nonblank_cols[c])
+                best = float(sim_matrix[slot_i, col_idx])
+                row_nb = sub[r]
+                second = max((float(v) for j, v in enumerate(row_nb) if j != c), default=0.0)
+                card = self._cards[col_idx] if best >= self.min_score else Cards.BLANK
+                hand_reads[slot_i] = SlotRead(card, best, second, badges[slot_i])
+
+        for slot_i in range(1, len(CARD_CONFIG)):
+            reads.append(hand_reads[slot_i])
+
+        self.last_reads = tuple(reads)
+        ready = [i for i, c in enumerate(colours[1:]) if c > GREY_STD_THRESHOLD]
+        return [r.card for r in reads], ready

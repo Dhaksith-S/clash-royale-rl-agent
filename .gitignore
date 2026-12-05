@@ -433,6 +433,7 @@ events.out.tfevents*
 *.avi
 *.mkv
 *.mov
+*.webm
 
 # Training console logs from long runs (kept locally, regenerable output).
 training_*.log
@@ -491,6 +492,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
+/.aws/
+*.pem
+*.key
 
 # Curated, publishable copies for PS-AI-02.
 /integration/battle_validation/

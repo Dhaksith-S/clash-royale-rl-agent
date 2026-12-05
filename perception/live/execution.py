@@ -54,8 +54,8 @@ def _set_dpi_awareness() -> None:
         return
     _DPI_SET = True
     try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-        return
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
     except Exception:
         pass
     try:
@@ -70,6 +70,8 @@ def _set_dpi_awareness() -> None:
 # -------------------------------------------------------------------- win32
 user32 = ctypes.windll.user32 if hasattr(ctypes, "windll") else None
 kernel32 = ctypes.windll.kernel32 if hasattr(ctypes, "windll") else None
+VK_ESCAPE = 0x1B
+WM_CLOSE = 0x0010
 
 
 def _window_title(hwnd: int) -> str:
@@ -83,9 +85,20 @@ def _window_title(hwnd: int) -> str:
     return buf.value
 
 
-def find_window(title: str, *, exact: bool = True) -> int | None:
-    """Find a top-level window by title.  Exact match is the default so a
-    browser tab called 'Clash Royale ...' cannot stand in for the game."""
+def window_pid(hwnd: int) -> int | None:
+    if not user32 or not hwnd:
+        return None
+    pid = ctypes.c_ulong(0)
+    try:
+        user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
+        return int(pid.value) if pid.value else None
+    except Exception:
+        return None
+
+
+def find_window(title: str, *, exact: bool = True, pid: int | None = None) -> int | None:
+    """Find a top-level window by title (optionally scoped to PID).  Exact match
+    is the default so a browser tab called 'Clash Royale ...' cannot stand in."""
     if not user32:
         return None
     wanted = title.strip().lower()
@@ -94,6 +107,8 @@ def find_window(title: str, *, exact: bool = True) -> int | None:
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     def callback(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd):
+            return True
+        if pid is not None and window_pid(int(hwnd)) != int(pid):
             return True
         text = _window_title(hwnd).strip()
         candidate = text.lower() if exact else text.lower().startswith(wanted)
@@ -104,6 +119,49 @@ def find_window(title: str, *, exact: bool = True) -> int | None:
 
     user32.EnumWindows(callback, 0)
     return found[0] if found else None
+
+
+def find_windows_by_title(title: str, *, exact: bool = True) -> list[int]:
+    if not user32:
+        return []
+    wanted = title.strip().lower()
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def callback(hwnd, _lparam):
+        if not user32.IsWindow(hwnd):
+            return True
+        text = _window_title(hwnd).strip()
+        candidate = text.lower() if exact else text.lower().startswith(wanted)
+        if candidate == wanted if exact else candidate:
+            found.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(callback, 0)
+    return found
+
+
+def close_windows_by_title(title: str) -> int:
+    """Close any top-level window matching `title` cleanly via WM_CLOSE."""
+    if not user32:
+        return 0
+    closed = 0
+    for hwnd in find_windows_by_title(title, exact=True):
+        try:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+            closed += 1
+        except Exception:
+            pass
+    return closed
+
+
+def escape_key_pressed() -> bool:
+    if not user32:
+        return False
+    try:
+        return bool(user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
+    except Exception:
+        return False
 
 
 def client_rect(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -133,31 +191,46 @@ def foreground_window() -> int:
 def focus_window(hwnd: int) -> bool:
     if not user32 or not hwnd or not user32.IsWindow(hwnd):
         return False
+    hwnd = int(hwnd)
+    if foreground_window() == hwnd:
+        return True
     try:
-        user32.ShowWindow(hwnd, 9)              # SW_RESTORE
-        if bool(user32.SetForegroundWindow(hwnd)):
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)          # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        if foreground_window() == hwnd:
             return True
     except Exception:
         pass
-    # Windows may refuse SetForegroundWindow to a background process (the
-    # foreground lock).  Attach to the foreground thread for the duration of
-    # the activation; this is only used for the allow-listed test surface, never
-    # as a way to click an arbitrary window.
+    # Windows often ignores SetForegroundWindow from a background worker
+    # thread.  Attach our thread to both the current foreground thread and the
+    # target window's thread, briefly raise, then verify actual foreground state.
     try:
         fg = user32.GetForegroundWindow()
-        target_thread = user32.GetWindowThreadProcessId(fg, None)
+        fg_thread = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        hwnd_thread = user32.GetWindowThreadProcessId(hwnd, None)
         current_thread = kernel32.GetCurrentThreadId()
-        attached = False
-        if target_thread and target_thread != current_thread:
-            attached = bool(user32.AttachThreadInput(current_thread, target_thread, True))
-        user32.BringWindowToTop(hwnd)
-        user32.ShowWindow(hwnd, 9)
-        user32.SetActiveWindow(hwnd)
-        ok = bool(user32.SetForegroundWindow(hwnd))
-        user32.SetFocus(hwnd)
-        if attached:
-            user32.AttachThreadInput(current_thread, target_thread, False)
-        return ok
+        attached_fg = bool(fg_thread and fg_thread != current_thread and
+                           user32.AttachThreadInput(current_thread, fg_thread, True))
+        attached_hwnd = bool(hwnd_thread and hwnd_thread not in (0, current_thread, fg_thread) and
+                             user32.AttachThreadInput(current_thread, hwnd_thread, True))
+        try:
+            user32.BringWindowToTop(hwnd)
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+            user32.SetFocus(hwnd)
+        finally:
+            if attached_hwnd:
+                user32.AttachThreadInput(current_thread, hwnd_thread, False)
+            if attached_fg:
+                user32.AttachThreadInput(current_thread, fg_thread, False)
+        for _ in range(10):
+            if foreground_window() == hwnd:
+                return True
+            time.sleep(0.025)
+        return foreground_window() == hwnd
     except Exception:
         return False
 
@@ -181,6 +254,7 @@ class ExecutionCalibration:
     updated_at: float = field(default_factory=time.time)
     source: str = "test-surface"
     hwnd: int | None = None
+    pid: int | None = None
 
     def normalised_center(self, slot: int) -> tuple[float, float]:
         if not 0 <= slot < len(self.cards):
@@ -218,6 +292,7 @@ class ExecutionCalibration:
             "updatedAt": self.updated_at,
             "source": self.source,
             "hwnd": self.hwnd,
+            "pid": self.pid,
         }
 
     @classmethod
@@ -232,13 +307,15 @@ class ExecutionCalibration:
             updated_at=float(data.get("updatedAt", time.time())),
             source=str(data.get("source", "saved")),
             hwnd=data.get("hwnd"),
+            pid=data.get("pid"),
         )
 
 
 def calibrate_for_title(title: str, *, arena=None, cards=None,
-                        source: str = "auto") -> ExecutionCalibration:
+                        source: str = "auto", hwnd: int | None = None) -> ExecutionCalibration:
     """Resolve a window and build a resolution-independent profile."""
-    hwnd = find_window(title)
+    if hwnd is None:
+        hwnd = find_window(title)
     if hwnd is None:
         raise ValueError(f"target window not found: {title!r}")
     rect = client_rect(hwnd)
@@ -250,7 +327,7 @@ def calibrate_for_title(title: str, *, arena=None, cards=None,
         rect = client_rect(hwnd)
     if rect is None:
         raise ValueError("target window is minimized or has no client area")
-    profile = ExecutionCalibration(title=title, source=source, hwnd=hwnd)
+    profile = ExecutionCalibration(title=title, source=source, hwnd=hwnd, pid=window_pid(hwnd))
     if arena is not None:
         profile.arena = tuple(float(v) for v in arena)
     if cards is not None:
@@ -333,6 +410,7 @@ class ActionReceipt:
     backend: str = ""
     at: float = field(default_factory=time.time)
     dry_run: bool = True
+    input_events: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -348,6 +426,7 @@ class ActionReceipt:
             "backend": self.backend,
             "at": self.at,
             "dryRun": self.dry_run,
+            "physicalInputEvents": self.input_events,
         }
 
 
@@ -503,41 +582,63 @@ class WindowsGuiBackend(ExecutionBackend):
         self.clicks = 0
         self.last_error = None
 
-    def _verify(self, calibration, emergency):
+    def _verify(self, calibration, emergency, *, check_escape: bool = False,
+                require_foreground: bool = True):
         if emergency.is_set():
             raise ExecutionBlocked("emergency stop active")
+        if check_escape and escape_key_pressed():
+            emergency.set()
+            raise ExecutionBlocked("emergency stop (Esc key pressed)")
         title = calibration.title
         if title.lower().startswith(OFFICIAL_TITLES) and not self.authorized_external:
             raise ExecutionBlocked("official game input is disabled; authorized environment required")
         if not any(title == allowed for allowed in self.allowed_titles):
             raise ExecutionBlocked(f"target window is not allow-listed: {title!r}")
-        hwnd = find_window(title)
-        if hwnd is None:
-            raise ExecutionBlocked("target window disappeared")
-        if calibration.hwnd and int(calibration.hwnd) != int(hwnd):
+        if not require_foreground and calibration.hwnd is None:
+            return None, None  # Geometry preview without a native window.
+        hwnd = calibration.hwnd
+        if (not hwnd or not user32 or not user32.IsWindow(hwnd) or
+                _window_title(hwnd) != title or not calibration.pid or window_pid(hwnd) != calibration.pid):
             raise ExecutionBlocked("target window identity changed; recalibrate before clicking")
-        if foreground_window() != hwnd:
+        if require_foreground and foreground_window() != hwnd:
             raise ExecutionBlocked("target window is not in the foreground")
         rect = client_rect(hwnd)
         if rect is None:
             raise ExecutionBlocked("target window is minimized or has no client area")
         return hwnd, rect
 
-    def _click(self, x: int, y: int) -> None:
+    def _click(self, x: int, y: int, hwnd: int, cancelled) -> None:
         if not user32:
             raise ExecutionBlocked("Windows input unavailable")
+        from ctypes.wintypes import POINT
+        user32.WindowFromPoint.argtypes = (POINT,)
+        user32.WindowFromPoint.restype = ctypes.c_void_p
+        user32.GetAncestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+        user32.GetAncestor.restype = ctypes.c_void_p
+        hit = user32.WindowFromPoint(POINT(x, y))
+        if not hit or user32.GetAncestor(hit, 2) != hwnd or foreground_window() != hwnd:
+            raise ExecutionBlocked("target point is covered or outside the focused test surface")
+        if cancelled.is_set():
+            raise ExecutionBlocked("execution cancelled before input")
         if not user32.SetCursorPos(int(x), int(y)):
             raise ExecutionBlocked("SetCursorPos failed")
+        if cancelled.is_set() or foreground_window() != hwnd:
+            raise ExecutionBlocked("target focus lost or action cancelled before input")
         user32.mouse_event(self.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        time.sleep(0.035)
-        user32.mouse_event(self.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        try:
+            time.sleep(0.025)
+        finally:
+            user32.mouse_event(self.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         self.clicks += 1
 
     def execute(self, action, calibration, dry_run, emergency):
         started = time.perf_counter()
         card = target = None
+        before = self.clicks
         try:
-            hwnd, rect = self._verify(calibration, emergency)
+            hwnd, rect = self._verify(calibration, emergency,
+                                      check_escape=not dry_run,
+                                      require_foreground=not dry_run)
             card = calibration.card_to_screen(int(action.slot), rect)
             target = calibration.tile_to_screen(*action.tile, rect)
             if dry_run:
@@ -547,35 +648,32 @@ class WindowsGuiBackend(ExecutionBackend):
                     card_point=card, target_point=target, confirmed=False,
                     confirmation="dry run, no mouse events", backend=self.name,
                     dry_run=True)
-            self._click(*card)
-            if emergency.is_set():
+            self._click(*card, hwnd, emergency)
+            if emergency.is_set() or escape_key_pressed():
+                emergency.set()
                 raise ExecutionBlocked("emergency stop between clicks")
             time.sleep(CLICK_GAP_S)
-            # Re-check foreground after the card click: focus can move.
-            self._verify(calibration, emergency)
-            self._click(*target)
+            # Re-check foreground and Esc after the card click: focus can move.
+            _, rect = self._verify(calibration, emergency, check_escape=True)
+            target = calibration.tile_to_screen(*action.tile, rect)
+            self._click(*target, hwnd, emergency)
             return ActionReceipt(
                 action=action, ok=True,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
-                card_point=card, target_point=target, confirmed=True,
+                card_point=card, target_point=target, confirmed=False,
                 confirmation="two clicks dispatched to target foreground window",
-                backend=self.name, dry_run=False)
+                backend=self.name, dry_run=False, input_events=self.clicks - before)
         except Exception as exc:
             self.last_error = str(exc)
             return ActionReceipt(
                 action=action, ok=False, reason=str(exc),
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 card_point=card, target_point=target, backend=self.name,
-                dry_run=dry_run)
+                dry_run=dry_run, input_events=self.clicks - before)
 
     def emergency_stop(self) -> None:
-        # No held mouse button: a click is down/up in one call.  Consume a
-        # possible leftover by releasing both buttons.
-        try:
-            if user32:
-                user32.mouse_event(self.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        except Exception:
-            pass
+        # Clicks dispatch down and up together. Stopping emits no input.
+        pass
 
 
 # ----------------------------------------------------------------- controller
@@ -658,7 +756,7 @@ class ExecutionController:
             self._busy = True
         item = {"action": action, "queued": time.perf_counter(),
                 "done": threading.Event(), "cancel": threading.Event(),
-                "receipt": None}
+                "timed_out": threading.Event(), "receipt": None}
         try:
             self._q.put_nowait(item)
         except queue.Full:
@@ -673,14 +771,30 @@ class ExecutionController:
         if not item["done"].wait(timeout):
             # The worker may not have started yet.  Cancel before it can click;
             # a timeout must never become a delayed placement.
-            item["cancel"].set()
             with self._lock:
+                if item["done"].is_set():
+                    return item["receipt"]
+                item["cancel"].set()
+                item["timed_out"].set()
                 self.stats["rejected"] += 1
-            receipt = self._receipt(action, False, f"execution timeout after {timeout:.1f}s")
-            item["receipt"] = receipt
-            item["done"].set()
+                receipt = self._receipt(action, False, f"execution timeout after {timeout:.1f}s")
+                item["receipt"] = receipt
+                item["done"].set()
             return receipt
         return item["receipt"]
+
+    def reset_seen(self) -> None:
+        with self._lock:
+            self._seen.clear()
+            self._seen_order.clear()
+
+    def reset_match(self) -> None:
+        with self._lock:
+            self.reset_seen()
+            self._receipts.clear()
+            self._latencies.clear()
+            for key in self.stats:
+                self.stats[key] = None if key == "lastResult" else 0
 
     def _run(self):
         while not self._stop.is_set():
@@ -695,6 +809,8 @@ class ExecutionController:
                     dry_run = self.dry_run
                     backend = self.backend
                 if item.get("cancel") is not None and item["cancel"].is_set():
+                    if item.get("timed_out") is not None and item["timed_out"].is_set():
+                        continue
                     receipt = self._receipt(action, False, "action cancelled before execution")
                 elif self._emergency.is_set():
                     receipt = self._receipt(action, False, "emergency stop active")
@@ -707,22 +823,31 @@ class ExecutionController:
                                             "invalid action: " + "; ".join(action.validation))
                 elif calibration is None:
                     receipt = self._receipt(action, False, "no calibration for execution target")
-                elif (action.capture_age_ms is not None
-                      and action.capture_age_ms > self.max_age_ms):
+                elif (action.capture_age_ms is not None and action.capture_age_ms +
+                      (time.perf_counter() - item["queued"]) * 1000 > self.max_age_ms):
                     receipt = self._receipt(action, False,
                                             f"stale observation ({action.capture_age_ms:.0f} ms)")
                 elif action.slot is None or action.tile is None:
                     receipt = self._receipt(action, False, "missing card slot or target tile")
                 else:
                     try:
+                        class Cancellation:
+                            def is_set(inner_self):
+                                return item["cancel"].is_set() or self._emergency.is_set()
+
+                            def set(inner_self):
+                                self._emergency.set()
+
                         receipt = backend.execute(action, calibration, dry_run,
-                                                  self._emergency)
+                                                  Cancellation())
                     except Exception as exc:
                         receipt = self._receipt(action, False, f"{type(exc).__name__}: {exc}")
                 queue_ms = (time.perf_counter() - item["queued"]) * 1000.0
                 receipt.queue_ms = queue_ms
-                item["receipt"] = receipt
                 with self._lock:
+                    if item["timed_out"].is_set():
+                        continue
+                    item["receipt"] = receipt
                     if action.wait and receipt.ok:
                         self.stats["waits"] += 1
                     elif receipt.ok:
@@ -736,15 +861,15 @@ class ExecutionController:
                     self._receipts = self._receipts[-80:]
                     if not receipt.ok:
                         self._log("execution", receipt.reason, "error")
-                item["done"].set()
             except Exception as exc:                        # noqa: BLE001
                 with self._lock:
                     self.stats["rejected"] += 1
                     self.stats["lastResult"] = {"ok": False, "reason": str(exc)}
-                item["done"].set()
+                    item["receipt"] = self._receipt(item["action"], False, str(exc))
             finally:
                 with self._lock:
                     self._busy = False
+                    item["done"].set()
                 self._q.task_done()
 
     def _receipt(self, action: ActionRequest, ok: bool, reason: str) -> ActionReceipt:
@@ -770,6 +895,8 @@ class ExecutionController:
             self._q.task_done()
             drained += 1
         with self._lock:
+            if drained:
+                self._busy = False
             self.stats["dropped"] += drained
             self.stats["rejected"] += drained
             self.stats["lastResult"] = {"ok": False, "reason": "emergency stop"}

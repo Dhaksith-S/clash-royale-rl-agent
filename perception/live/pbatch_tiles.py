@@ -5,6 +5,8 @@ e8daa011b0bc991d1e0ff7f082fabd003bc24fff (MIT, see vendored LICENSE.md).
 """
 from __future__ import annotations
 
+import time
+
 import hashlib
 from pathlib import Path
 
@@ -116,6 +118,8 @@ class PBatchTileDetector:
         options = ort.SessionOptions()
         options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         try:
             self.sess = ort.InferenceSession(
                 model, sess_options=options, providers=["CPUExecutionProvider"])
@@ -130,12 +134,27 @@ class PBatchTileDetector:
         self.supported = _board_units()
         self.confidence = confidence
         self.last_unsupported = []
+        self.last_timings = {}
+
+    def warmup(self):
+        dummy = np.zeros((1, 480, 352, 3), dtype=np.uint8)
+        self.sess.run(["tile_probs", "foot_offsets"], {"images": dummy})
 
     def run(self, image):
-        if image.size != (SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT) or image.mode != "RGB":
-            raise ValueError("PBatch expects a 368 × 652 RGB screenshot")
-        view = np.asarray(image.crop(VIEW), dtype=np.uint8)[None]
+        if isinstance(image, np.ndarray):
+            if image.shape != (SCREENSHOT_HEIGHT, SCREENSHOT_WIDTH, 3):
+                raise ValueError("PBatch expects a 368 × 652 RGB screenshot")
+            x0, y0, x1, y1 = VIEW
+            view = np.ascontiguousarray(image[y0:y1, x0:x1], dtype=np.uint8)[None]
+        else:
+            if image.size != (SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT) or image.mode != "RGB":
+                raise ValueError("PBatch expects a 368 × 652 RGB screenshot")
+            view = np.asarray(image.crop(VIEW), dtype=np.uint8)[None]
+        started = time.perf_counter()
         scores, offsets = self.sess.run(["tile_probs", "foot_offsets"], {"images": view})
+        inference_done = time.perf_counter()
         teams, self.last_unsupported = decode_tiles(
             scores[0], offsets[0], self.supported, self.confidence)
+        self.last_timings = {"onnx": (inference_done - started) * 1000,
+                             "postprocessing": (time.perf_counter() - inference_done) * 1000}
         return teams

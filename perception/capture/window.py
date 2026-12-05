@@ -23,11 +23,16 @@ downscaling preserves the fill/track ratio an HP fraction reads.
 """
 from __future__ import annotations
 
+import ctypes
 import threading
 import time
 from typing import Iterator
 
 import numpy as np
+try:
+    import cv2
+except ImportError:  # pragma: no cover
+    cv2 = None
 
 from capture.source import Frame, FrameSource
 
@@ -104,6 +109,7 @@ class WindowSource(FrameSource):
     """
 
     def __init__(self, window_name: str = "BlueStacks App Player", *,
+                 window_hwnd: int | None = None,
                  min_fps: float = DEFAULT_MIN_FPS, warmup_s: float = 3.0):
         try:
             from windows_capture import WindowsCapture  # noqa: PLC0415
@@ -114,8 +120,18 @@ class WindowSource(FrameSource):
                 "frames.py) do not need it."
             ) from exc
 
+        self._hwnd = int(window_hwnd) if window_hwnd else None
+        if self._hwnd is not None and hasattr(ctypes, "windll"):
+            user32 = ctypes.windll.user32
+            if not user32.IsWindow(self._hwnd):
+                raise RuntimeError(f"target window handle is no longer valid: {self._hwnd}")
+            if user32.IsIconic(self._hwnd):
+                raise TimeoutError(
+                    f"window {window_name!r} is minimized. Restore it from the "
+                    "taskbar and try again.")
+
         self._min_fps = min_fps
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
         self._latest: tuple[float, np.ndarray] | None = None
         self._stamps: list[float] = []
         self._index = 0
@@ -130,35 +146,50 @@ class WindowSource(FrameSource):
         self._seq = 0
         self._last_seq = -1
 
-        capture = WindowsCapture(cursor_capture=False, draw_border=False,
-                                 window_name=window_name)
+        if self._hwnd is not None:
+            capture = WindowsCapture(cursor_capture=False, draw_border=False,
+                                     window_hwnd=self._hwnd)
+        else:
+            capture = WindowsCapture(cursor_capture=False, draw_border=False,
+                                     window_name=window_name)
 
         @capture.event
         def on_frame_arrived(frame, control):          # noqa: ANN001
             now = time.perf_counter()
+            raw = frame.frame_buffer
+            if cv2 is not None and raw.ndim == 3 and raw.shape[2] == 4:
+                buf = cv2.cvtColor(raw, cv2.COLOR_BGRA2BGR)
+            else:
+                buf = np.ascontiguousarray(raw[:, :, :3])
             with self._lock:
                 # BGRA surface; drop alpha. Copied because the buffer is
                 # reused.
-                self._latest = (now, frame.frame_buffer[:, :, :3].copy())
+                self._latest = (now, buf)
                 self._seq += 1
                 self._stamps.append(now)
                 if len(self._stamps) > 240:
                     del self._stamps[:120]
+                self._lock.notify_all()
 
         @capture.event
         def on_closed():                                # noqa: ANN001
-            self._closed = True
+            with self._lock:
+                self._closed = True
+                self._lock.notify_all()
 
         self._control = capture.start_free_threaded()
         self._await_first(warmup_s, window_name)
 
     def _await_first(self, timeout_s: float, window_name: str) -> None:
         deadline = time.perf_counter() + timeout_s
-        while time.perf_counter() < deadline:
-            with self._lock:
-                if self._latest is not None:
-                    return
-            time.sleep(0.02)
+        with self._lock:
+            while not self._closed and self._latest is None:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    break
+                self._lock.wait(min(0.05, remaining))
+            if self._latest is not None:
+                return
         self.close()
         raise TimeoutError(
             f"no frame from {window_name!r} within {timeout_s}s. The window "
@@ -225,7 +256,11 @@ class WindowSource(FrameSource):
             stamp, buffer = self._latest
             self._last_seq = self._seq
         x, y, w, h = self._game_rect(buffer)
-        image = np.ascontiguousarray(buffer[y:y + h, x:x + w])
+        bh, bw = buffer.shape[:2]
+        if x == 0 and y == 0 and w == bw and h == bh and buffer.flags["C_CONTIGUOUS"]:
+            image = buffer
+        else:
+            image = np.ascontiguousarray(buffer[y:y + h, x:x + w])
         frame = Frame(index=self._index,
                       wall_time_ms=(stamp - self._t0) * 1000.0, image=image,
                       captured_at=stamp)
@@ -238,25 +273,62 @@ class WindowSource(FrameSource):
         any measured rate.
         """
         deadline = time.perf_counter() + timeout_s
-        while not self._closed and time.perf_counter() < deadline:
-            with self._lock:
-                fresh = self._seq != self._last_seq and self._latest is not None
-            if fresh:
-                return self.read()
-            time.sleep(0.002)
-        return None
+        with self._lock:
+            while not self._closed:
+                if self._seq != self._last_seq and self._latest is not None:
+                    break
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    return None
+                self._lock.wait(min(0.05, remaining))
+            if self._closed or self._seq == self._last_seq or self._latest is None:
+                return None
+        return self.read()
 
     @property
     def closed(self) -> bool:
         return self._closed
 
+    @property
+    def hwnd(self) -> int | None:
+        return self._hwnd
+
+    @property
+    def is_minimized(self) -> bool:
+        if self._hwnd is None or not hasattr(ctypes, "windll"):
+            return False
+        try:
+            return bool(ctypes.windll.user32.IsIconic(self._hwnd))
+        except Exception:
+            return False
+
+    @property
+    def window_exists(self) -> bool:
+        if self._hwnd is None or not hasattr(ctypes, "windll"):
+            return not self._closed
+        try:
+            return bool(ctypes.windll.user32.IsWindow(self._hwnd))
+        except Exception:
+            return not self._closed
+
+    @property
+    def last_paint_age_s(self) -> float | None:
+        with self._lock:
+            if self._latest is None:
+                return None
+            return max(0.0, time.perf_counter() - self._latest[0])
+
     def close(self) -> None:
-        if getattr(self, "_control", None) is not None and not self._closed:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._lock.notify_all()
+        if getattr(self, "_control", None) is not None:
             try:
                 self._control.stop()
             except Exception:                            # pragma: no cover
                 pass
-        self._closed = True
 
     # --- internals ---
 

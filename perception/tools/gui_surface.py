@@ -14,7 +14,10 @@ does not import torch, the detector or the engine; it is only a surface.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
+import os
+import queue
 import sys
 import threading
 import time
@@ -22,6 +25,22 @@ import urllib.request
 from pathlib import Path
 
 import tkinter as tk
+
+
+def _set_dpi_awareness() -> None:
+    """Align Tk client coordinates with physical desktop pixels on Windows."""
+    try:
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
@@ -58,8 +77,20 @@ class Surface:
         self.last_error = ""
         self.last_click = None
         self.local_clicks = 0
-        self.width = 560
-        self.height = 920
+        self._closed = False
+        self._polling = False
+        self._last_focus_req = 0
+        self._last_match_id = None
+        self._pending_action = None
+        self._last_connection = time.monotonic()
+        self._registered = False
+        self._post_queue: queue.Queue[tuple[str, dict]] = queue.Queue(maxsize=128)
+        self._post_thread = threading.Thread(target=self._post_loop, name="surface-post", daemon=True)
+        self._post_thread.start()
+
+        screen_h = max(760, int(root.winfo_screenheight() or 1080))
+        self.height = min(920, max(720, screen_h - 100))
+        self.width = min(560, max(420, int(round(self.height * 560.0 / 920.0))))
         root.title(TITLE)
         root.geometry(f"{self.width}x{self.height}+80+30")
         root.configure(bg=BG)
@@ -68,17 +99,26 @@ class Surface:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Button-1>", self.on_click)
         root.bind("<Configure>", self.on_resize)
+        root.bind("<Escape>", self.on_escape)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(250, self.focus_surface)
         root.after(1200, self.ensure_visible)
         root.after(150, self.poll)
         root.after(100, self.redraw)
 
+    def _release_topmost(self):
+        try:
+            if not self._closed:
+                self.root.attributes("-topmost", False)
+        except Exception:
+            pass
+
     def focus_surface(self):
         try:
             self.root.lift()
             self.root.attributes("-topmost", True)
             self.root.focus_force()
+            self.root.after(450, self._release_topmost)
         except Exception:
             pass
 
@@ -86,35 +126,57 @@ class Surface:
         # Some launchers start a GUI child iconic even though Tk asks for a
         # normal window.  This surface is the execution target; its disappearance
         # must not silently leave a calibration pointing at a minimized window.
+        if self._closed:
+            return
         try:
             if self.root.state() == "iconic":
                 self.root.deiconify()
                 self.root.lift()
                 self.root.focus_force()
+                self.root.after(450, self._release_topmost)
         except Exception:
             pass
-        self.root.after(1200, self.ensure_visible)
+        if not self._closed:
+            self.root.after(1200, self.ensure_visible)
 
     def on_resize(self, event):
         if event.widget is self.root:
             self.width, self.height = max(1, event.width), max(1, event.height)
 
-    def post(self, route: str, payload: dict):
-        def worker():
+    def _send_post(self, route: str, payload: dict) -> None:
+        try:
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                self.url + route, data=body,
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=2.0) as response:
+                response.read()
+                if route == "/api/gui_surface/register":
+                    self._registered = True
+        except Exception as exc:                    # noqa: BLE001
+            self.last_error = f"POST {route}: {exc}"
+
+    def _post_loop(self) -> None:
+        # Strict FIFO delivery guarantees card click always precedes tile click.
+        while True:
+            route, payload = self._post_queue.get()
             try:
-                body = json.dumps(payload).encode("utf-8")
-                req = urllib.request.Request(
-                    self.url + route, data=body,
-                    headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=2.0) as response:
-                    response.read()
-            except Exception as exc:                    # noqa: BLE001
-                self.last_error = f"POST {route}: {exc}"
-        threading.Thread(target=worker, daemon=True).start()
+                self._send_post(route, payload)
+            finally:
+                self._post_queue.task_done()
+
+    def post(self, route: str, payload: dict):
+        try:
+            self._post_queue.put_nowait((route, payload))
+        except queue.Full:
+            self.last_error = f"POST {route}: outgoing queue full"
 
     def on_click(self, event):
-        slot = client_to_slot(event.x, event.y, self.width, self.height)
-        tile = client_to_tile(event.x, event.y, self.width, self.height)
+        w = max(1, self.canvas.winfo_width() or self.width)
+        h = max(1, self.canvas.winfo_height() or self.height)
+        self.width, self.height = w, h
+        slot = client_to_slot(event.x, event.y, w, h)
+        tile = client_to_tile(event.x, event.y, w, h)
         if slot is None and tile is None:
             return
         self.local_clicks += 1
@@ -125,37 +187,73 @@ class Surface:
         }
         self.post("/api/gui_surface/click", {
             "token": self.token,
+            **(self._pending_action or {}),
             "x": int(event.x), "y": int(event.y),
-            "width": self.width, "height": self.height,
+            "width": w, "height": h,
             "slot": slot, "tile": list(tile) if tile else None,
             "at": time.time(),
         })
         self.redraw()
 
+    def on_escape(self, _event=None):
+        self.post("/api/command", {"command": "emergency", "source": "gui-surface-esc"})
+
     def poll(self):
-        def worker():
-            try:
-                with urllib.request.urlopen(
-                        self.url + "/api/gui_surface/state", timeout=1.2) as response:
-                    data = json.loads(response.read().decode("utf-8"))
-                self.state = data
-                self.last_error = ""
-            except Exception as exc:                    # noqa: BLE001
-                self.last_error = f"state: {exc}"
-        threading.Thread(target=worker, daemon=True).start()
-        self.root.after(140, self.poll)
+        if self._closed:
+            return
+        if not self._polling:
+            self._polling = True
+            def worker():
+                try:
+                    with urllib.request.urlopen(
+                            self.url + "/api/gui_surface/state", timeout=1.2) as response:
+                        data = json.loads(response.read().decode("utf-8"))
+                    self._last_connection = time.monotonic()
+                    mid = data.get("matchId")
+                    if mid != self._last_match_id:
+                        self._last_match_id = mid
+                        self.last_click = None
+                    self.state = data
+                    pending = data.get("pendingAction")
+                    if pending != self._pending_action:
+                        self._pending_action = pending
+                        if pending:
+                            self.post("/api/gui_surface/armed", {"token": self.token, **pending})
+                    self.last_error = ""
+                    req_id = int(((data.get("surface") or {}).get("focusReq") or 0))
+                    if req_id > self._last_focus_req:
+                        self._last_focus_req = req_id
+                        try:
+                            self.root.after(0, self.focus_surface)
+                        except Exception:
+                            pass
+                except Exception as exc:                    # noqa: BLE001
+                    self.last_error = f"state: {exc}"
+                    if not self._closed and time.monotonic() - self._last_connection > 5:
+                        self.root.after(0, self.close)
+                finally:
+                    self._polling = False
+            threading.Thread(target=worker, daemon=True).start()
+        self.root.after(45, self.poll)
 
     def register(self):
+        if self._closed or self._registered:
+            return
         self.post("/api/gui_surface/register", {
             "token": self.token, "title": TITLE,
             "width": self.width, "height": self.height,
-            "pid": __import__("os").getpid(),
+            "pid": os.getpid(),
             "at": time.time(),
         })
+        self.root.after(650, self.register)
 
     def close(self):
-        self.post("/api/gui_surface/close", {"token": self.token})
-        self.root.destroy()
+        self._closed = True
+        self._send_post("/api/gui_surface/close", {"token": self.token})
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
 
     # -------------------------------------------------------------- drawing
     def redraw(self):
@@ -167,7 +265,15 @@ class Surface:
         c.create_rectangle(0, 0, w, 52, fill="#0a1321", outline="")
         c.create_text(16, 18, anchor="w", text="ELIXIRMIND", fill=TEXT,
                       font=("Segoe UI", 14, "bold"))
-        c.create_text(128, 18, anchor="w", text="GUI SIM TEST SURFACE",
+        env = self.state.get("environment") or "local-gui-surface"
+        match_id = self.state.get("matchId")
+        ex = self.state.get("execution") or {}
+        if env == "local-simulator-mirror":
+            env_label = f"SIM MIRROR · {match_id or 'idle'}"
+        else:
+            mode_tag = "DRY RUN" if ex.get("dryRun", True) else "LIVE CLICKS"
+            env_label = f"{mode_tag} · {match_id or 'ready'}"
+        c.create_text(128, 18, anchor="w", text=env_label.upper(),
                       fill=BLUE, font=("Consolas", 9, "bold"))
         running = bool(self.state.get("running"))
         status = self.state.get("status", "idle")
@@ -175,9 +281,12 @@ class Surface:
                       outline="")
         c.create_text(w - 34, 18, anchor="e", text=str(status).upper(),
                       fill=GREEN if running else MUTED, font=("Consolas", 8))
-        c.create_text(16, 37, anchor="w",
-                      text="LOCAL C++ SIMULATOR · REAL MOUSE INPUT · NO GAME INPUT",
-                      fill=MUTED, font=("Consolas", 7))
+        subtitle = (
+            "SYNCED TO DASHBOARD SIMULATOR · READ ONLY"
+            if env == "local-simulator-mirror"
+            else "LOCAL C++ SIMULATOR · ALLOW-LISTED GUI SURFACE · NO OFFICIAL GAME INPUT"
+        )
+        c.create_text(16, 37, anchor="w", text=subtitle, fill=MUTED, font=("Consolas", 7))
 
         ax0, ay0, ax1, ay1 = arena_rect(w, h)
         c.create_rectangle(ax0, ay0, ax1, ay1, fill="#102a35", outline=LINE)
@@ -225,9 +334,12 @@ class Surface:
                            y0 + 12, fill="#b344e0", outline="")
         c.create_text(ax0 + 6, y0 + 6, anchor="w", text=f"ELIXIR {elixir:.1f}/10",
                       fill=TEXT, font=("Consolas", 8, "bold"))
-        timer = self.state.get("timer") or {}
+        reg_ticks = int(self.state.get("regulationTicks") or 1800)
+        cur_tick = int(self.state.get("tick") or 0)
+        secs = max(0, int(round(max(0, reg_ticks - cur_tick) / 10.0)))
+        timer = self.state.get("timer") or {"secondsRemaining": secs}
         c.create_text(ax1, y0 + 6, anchor="e",
-                      text=f"{int(timer.get('secondsRemaining', 180)) // 60}:{int(timer.get('secondsRemaining', 180)) % 60:02d}",
+                      text=f"{int(timer.get('secondsRemaining', secs)) // 60}:{int(timer.get('secondsRemaining', secs)) % 60:02d}",
                       fill=TEXT, font=("Consolas", 9, "bold"))
 
         # Four clickable card slots.
@@ -270,7 +382,7 @@ class Surface:
         if result:
             c.create_text(w / 2, ay0 + 20, text=str(result), fill=GOLD,
                           font=("Segoe UI", 14, "bold"))
-        self.root.after(100, self.redraw)
+        self.root.after(66, self.redraw)
 
     def draw_tower(self, c, tower, ax0, ay0, ax1, ay1):
         x, y = float(tower.get("x", 9)), float(tower.get("y", 16))
@@ -297,13 +409,14 @@ class Surface:
 
 
 def main():
+    _set_dpi_awareness()
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://127.0.0.1:8770")
     parser.add_argument("--token", default="")
     args = parser.parse_args()
     root = tk.Tk()
     surface = Surface(root, args.url, args.token)
-    root.after(500, surface.register)
+    root.after(100, surface.register)
     root.mainloop()
 
 

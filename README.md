@@ -1,327 +1,169 @@
-# Clash Royale RL Agent · PS-AI-02
+# ELIXIRMIND LIVE
 
-We trained an autonomous policy from random weights to play 2.6 Hog Cycle in a deterministic local simulator. MicroRoyaleNet combines a **CNN and 256-unit LSTM** with recurrent PPO. It has **1,899,992 trainable parameters** and consumes a **13,977-float observation**. All gameplay decisions run locally.
+**See. Learn. Decide. Deploy.**
 
-[Evaluation guide](EVALUATION_GUIDE.md) · [Submission and artifacts](submission/README_SUBMISSION.md) · [Epoch 250 checkpoint](submission/checkpoints/epoch_250.pt)
+[![MIT license](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Windows](https://img.shields.io/badge/Platform-Windows%2011-0078D6)
+![Python](https://img.shields.io/badge/Python-3.11-3776AB)
+![C++](https://img.shields.io/badge/Engine-C%2B%2B17-00599C)
 
-The original run completed **250 epochs, 1,250 PPO updates and 7,994 episodes** in about **four hours**. Epoch 250 won **50/50** fixed-protocol simulator matches, **49/50** in the separately executed greedy mirror suite, and **22/32** against the stronger heuristic. Its stage 3 diverse-deck screen yielded **4/48** wins. Multi-opponent fine-tuning remained active when this snapshot was prepared. The validation results report scores and sample sizes by checkpoint and deck. [Evaluation results](submission/README_SUBMISSION.md) · [Training and validation evidence](submission/evidence/dashboard_data.json)
+![The local simulator playing in the ELIXIRMIND LIVE spectator dashboard](docs/assets/elixirmind-dashboard-live-sim.png)
 
-The Windows vision pipeline records gameplay read-only and reconstructs troop deployments, opponent card history and estimated elixir. A temporal fixture demonstrates that opponent deployment evidence changes the network's card choice. Full real-battle validation and spell detection remain open. [Perception evidence and tests](submission/evidence/TEST_REPORT.md)
+ELIXIRMIND LIVE is a Windows spectator and reinforcement-learning system for Clash Royale research. It pairs an original trained gameplay policy with a deterministic local battle simulator and a read-only computer-vision pipeline for the official client.
 
-```mermaid
-flowchart LR
-  Engine["Deterministic C++ simulator"] --> Obs["13,977-feature observation"]
-  Obs --> Net["CNN + LSTM policy"]
-  Net --> Action["Masked card and tile decisions"]
-  Action --> Engine
-  Engine --> Replay["Replay and judge dashboard"]
-  Capture["Read-only Windows recording"] --> Vision["Detector and deployment tracker"]
-  Vision --> Obs
-```
+Real-time matches are slow to collect for reinforcement learning, and game video exposes only part of the state. A simulator provides repeatable training experience and engine truth for evaluation. The live pipeline reconstructs visible state from pixels, so the same policy can be inspected under the uncertainty of actual footage.
 
-## Run the demo
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 7 -Model original
-powershell -ExecutionPolicy Bypass -File .\demo.ps1 -Mode 5
-```
-
-The first command generates a local match and opens replay playback. The second opens the dashboard with the original curve, fine-tuning validation and placement heatmap. The setup and testing commands are in the [evaluation guide](EVALUATION_GUIDE.md). The project builds on ClashRoyaleAi and Clash Royale Build-A-Bot and preserves both MIT notices. [Attribution](submission/README_SUBMISSION.md#contributions-and-attribution)
-
----
-
-## Upstream engine and tools
-
-
-<div align="center">
-
-# ClashRoyaleEnv
-
-**A fast, deterministic Clash Royale battle engine in C++, with Python bindings, a recurrent PPO agent, lookahead search, and a computer-vision bridge to the real game.**
-
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
-![Python 3.11](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)
-![Platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows&logoColor=white)
-[![C++ tests](https://github.com/itzik123/ClashRoyaleAi/actions/workflows/cpp-tests.yml/badge.svg)](https://github.com/itzik123/ClashRoyaleAi/actions/workflows/cpp-tests.yml)
-
-<img src="docs/assets/teacher-simulation-view.gif" alt="Replay viewer with the Simulation View open: the opponent's candidate plays, each shown with the board it predicts 10 seconds ahead, changing every second as a Skeleton Army floods the arena" width="880">
-
-<sub>The replay viewer's <b>Simulation View</b>. The opponent (red) plans by simulation. Every second it scores each candidate play by running the match 10 seconds forward inside the engine. The left panel shows each candidate's placement now and the board it predicts afterwards, and the numbered rings on the arena mark the same candidates. Blue is the PPO agent.</sub>
-
-**The story in 87 seconds.** Unmute for the voiceover.
-
-https://github.com/user-attachments/assets/9508d054-0a50-489f-ba2a-3595480b8a20
-
-<sub>Music: <a href="https://incompetech.filmmusic.io/song/3875-hiding-your-reality/">"Hiding Your Reality"</a> by Kevin MacLeod (incompetech.com), licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Edited: trimmed, faded and mixed under the voiceover.</sub>
-
-</div>
-
----
-
-## Try it in your browser: Reflex Lab
-
-**[Reflex Lab](https://itzik123.github.io/ClashRoyaleAi/lab/)** is a two-minute
-demo of what this project does, with nothing to install. The C++ engine is
-compiled to WebAssembly and runs in your tab. An enemy attack heads for your
-tower (six attackers, from a Hog Rider to a Goblin Barrel) and you get one
-defending card: drop it yourself (where and when both count), then watch a small neural network learn the same problem from
-scratch, scored by the engine every try, against your score and the best
-score that was possible, found by trying every cell and every timing.
-
-It is a miniature (one attacker, one defender, no elixir), and it says so.
-The code, the learner (plain JavaScript, no ML library) and how the card
-list was chosen are in [`web/lab/`](web/lab/README.md).
-
----
-
-## Why
-
-You can't speed up the real game, and it has no API. Reinforcement learning
-needs millions of games. ClashRoyaleEnv rebuilds the battle from the ground up
-as a headless simulator. It plays a full match in about **10 ms on one laptop
-CPU core**, roughly **20,000× real time**. It can also fork any position in
-**7–20 µs** to look ahead.
-
-The engine is the core of the project. On top of it sit a complete RL training
-stack, a search-based opponent, and a perception pipeline. That pipeline reads
-a live match off the screen and replays it inside the engine.
-
-## Features
-
-**Engine** (`include/`, `src/`)
-- **132 cards and 41 Evolutions**: troops, buildings, spells, spawners,
-  Champions and their abilities, death effects, knockback, slows, stuns and
-  rolling spells. Every card's stats are in [`docs/CARDS.md`](docs/CARDS.md),
-  generated from the engine.
-- **Real-game timing**: 10 ticks per second, deploy time, King Tower
-  activation, and 1×/2×/3× elixir phases on the real schedule.
-- **Movement speeds calibrated against recorded real matches**, and
-  cross-checked by two other independent methods.
-- **Deterministic**: the same inputs always give the same match. `seed()`
-  fixes the opening hand, and `snapshot()` forks a match for lookahead or
-  paired A/B tests.
-- **Header-only C++17**, exposed to Python through pybind11.
-- **715 Catch2 test cases** covering combat, pathing, targeting, placement
-  rules and match resolution.
-
-**Learning** (`python_ai/`)
-- A [Gymnasium](https://gymnasium.farama.org/) environment with a
-  13,977-float observation. It covers a 21-channel board grid, the hands and
-  elixir, and a **record of which cards the opponent has played**, which
-  makes card counting learnable.
-- **Recurrent PPO** (CNN + LSTM, 1.85M parameters). Actions are chosen in two
-  steps: first a card, then one of 612 placement cells, with per-card
-  legality masks.
-- **Curriculum against a search-based teacher.** The opponent proposes
-  plays by rules and ranks them by simulating each one forward. It pilots
-  **16 real ladder meta decks**. Difficulty comes from how far ahead it
-  looks, not from an elixir handicap.
-- **Self-play league** with prioritized fictitious self-play (PFSP): the
-  agent plays frozen past versions of itself and four scripted bots, and
-  gets Elo ratings.
-- **Decision-time search and expert iteration**: roll the top candidate
-  actions forward in the engine and pick the best, then distill those
-  choices back into the policy.
-
-**Perception** (`perception/`)
-- Reads a live or recorded match from the screen: arena calibration,
-  elixir, the clock, and your hand and card cycle.
-- Drives the simulator as a **state estimator**. Vision detects events;
-  the deterministic engine works out everything else.
-
-**Tooling**
-- A **replay viewer** in one HTML file (`web/viewer.html`) with tower
-  health, hands, an event log, an entity inspector, and the agent's value
-  estimate. Its **Simulation View** shows the teacher's candidate plays and
-  the board it predicted for each. It works offline.
-- Standalone C++ audit tools (`tools/audit/`) that measure engine behaviour
-  directly: pathing stalls, sight ranges, spawn speeds and collision
-  performance.
-
-## Quick start
-
-### Requirements
-
-- Windows 10/11 with **Visual Studio 2022** and the *Desktop development with C++* workload
-- **Python 3.11**. The compiled extension is built for the 3.11 ABI.
-- Git and an internet connection. CMake fetches pybind11 and Catch2.
-
-> The engine is standard C++. On Linux and macOS, see
-> [Build on Linux or macOS](#build-on-linux-or-macos).
-
-### Build
-
-A single script installs Python 3.11 if it's missing, creates the virtual
-environments, configures CMake, builds the extension and the test suite, and
-runs both test suites:
-
-```powershell
-git clone https://github.com/Dhaksith-S/clash-royale-rl-agent.git
-cd clash-royale-rl-agent
-powershell -ExecutionPolicy Bypass -File tools\setup_dev_env.ps1
-```
-
-This produces `python_ai/clash_royale_env.pyd` and
-`build_python/Release/ClashRoyaleTests.exe`.
-The script's header documents flags for skipping steps, such as `-SkipTests`.
-
-### Build on Linux or macOS
-
-You need a C++17 compiler (GCC, Clang or Apple clang), CMake and Python 3.11.
-`pyproject.toml` builds the extension as a Python package, so it installs
-into your environment instead of being copied into `python_ai/`:
-
-```bash
-python3.11 -m venv venv && . venv/bin/activate
-pip install .                              # builds and installs clash_royale_env
-pip install -r python_ai/requirements.txt  # the training stack
-python -c "import python_ai, clash_royale_env"
-
-# C++ test suite. test_navigation_wedge.cpp's [!shouldfail] case is reported
-# as "failed as expected"; the run still passes.
-cmake -S . -B build_test -DCMAKE_BUILD_TYPE=Release
-cmake --build build_test --target ClashRoyaleTests --parallel 4   # unbounded can run out of memory
-./build_test/ClashRoyaleTests
-```
-
-### Use the engine directly
-
-```python
-import python_ai                      # puts the compiled engine on sys.path
-import clash_royale_env as cr
-
-deck = [15, 6, 25, 40, 24, 72, 33, 7] # 2.6 Hog Cycle
-env = cr.ClashRoyaleEnv(deck, deck, max_ticks=3600)
-env.seed(0)
-
-print(env.get_hand())                 # card ids in hand, e.g. [24, 7, 72, 40]
-print(cr.get_card_info(15))           # {'name': 'Hog Rider', 'cost': 4.0, ...}
-
-result = env.step(card_index=0, target_x=3.0, target_y=14.0)  # play slot 0 at the left bridge
-print(len(result.observation), result.reward, result.done)
-
-branch = env.snapshot()               # fork the match
-for _ in range(20):
-    branch.step(4, 0.0, 0.0)          # slot 4 = no-op; the live match is untouched
-```
-
-### Use the Gymnasium environment
-
-```python
-from python_ai.envs.gym_wrapper import MicroRoyaleEnv
-
-env = MicroRoyaleEnv()                # 2.6 Hog Cycle vs. the utility teacher
-obs, info = env.reset(seed=0)
-done = False
-while not done:
-    action = env.action_space.sample()
-    obs, reward, terminated, truncated, info = env.step(action)
-    done = terminated or truncated
-```
-
-### Train an agent
-
-```powershell
-$env:CLASH_DECK = "hog rider,musketeer,cannon,ice golem,skeletons,ice spirit,the log,fireball"
-python_ai\venv\Scripts\python.exe -m python_ai.trainers.train
-```
-
-Training logs to TensorBoard under `runs/` and writes replays to `replays/`.
-To watch a replay, open `web/viewer.html` in a browser and drop a replay JSON
-onto it. The full operator guide, including monitoring and the phase-2
-handoff, is in [`docs/runbooks/FINAL_RUN_RUNBOOK.md`](docs/runbooks/FINAL_RUN_RUNBOOK.md).
-
-### Run the tests
-
-```powershell
-.\build_python\Release\ClashRoyaleTests.exe                          # C++: 715 cases
-python_ai\venv\Scripts\python.exe -m pytest python_ai\tests -q       # training stack
-perception\.venv\Scripts\python.exe -m pytest perception\tests -q    # perception
-```
-
-In a healthy C++ run exactly one case fails "as expected". It pins a known
-open collision defect, and the runner still exits 0.
+| Mode | Source | What the policy does |
+| --- | --- | --- |
+| Real Game Observation | Selected Windows game window or a saved recording | Displays video, detections, hand, elixir, timer and shadow decisions. The official client is read-only. |
+| Local GUI execution | ELIXIRMIND GUI TEST SURFACE, the repository's Tk adapter for the C++ simulator | Selects a hand slot and clicks an arena tile through Windows. A deployment counts after Tk receives both clicks and the engine accepts the card. |
+| Live Simulator | C++ engine with a browser-rendered spectator view | Runs the same trained policy directly against the local opponent. |
+| Dry run | C++ engine and calibrated coordinate preview | Simulates the selected action with zero OS clicks or confirmed GUI deployments. |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Engine["C++ engine (header-only)"]
-        GM[GameManager<br/>board, towers, elixir] --> ENT[Entities<br/>troops, buildings, spells]
-        GM --> SNAP[snapshot / seed]
-    end
-    Engine -- pybind11 --> PY[clash_royale_env]
-    PY --> GYM[Gymnasium env]
-    GYM --> PPO[Recurrent PPO<br/>CNN + LSTM]
-    TEACH[Utility teacher<br/>simulation-ranked] --> GYM
-    LEAGUE[PFSP league<br/>snapshots + bots] --> GYM
-    PY --> SEARCH[Lookahead search]
-    SEARCH -. distill .-> PPO
-    CV[Perception<br/>screen → events] -- state setters --> PY
-    GYM --> REPLAY[(Replay JSON)] --> VIEW[web/viewer.html]
+    Game["Official game window or recording"] --> Wgc["WGC or frame reader"]
+    Wgc --> Latest["Latest frame"]
+    Latest --> Video["Independent MJPEG encoder"]
+    Latest --> Vision["PBatch ONNX and HUD readers"]
+    Vision --> Recon["Reconstructed visible state"]
+    Recon --> Obs["13,977 observation values"]
+    Engine["Local C++ simulator"] --> Obs
+    Obs --> Policy["CNN and scalar encoder → 256-unit LSTM"]
+    Policy --> Heads["PPO-trained card, placement and value heads"]
+    Heads --> Shadow["Read-only shadow analysis"]
+    Heads --> Gate["Local legality, freshness and target checks"]
+    Gate --> Tk["Windows clicks on local Tk surface"]
+    Tk --> Confirm["Two click receipts and verified engine deployment"]
+    Confirm --> Engine
+    Video --> Dashboard["ELIXIRMIND LIVE"]
+    Shadow --> Dashboard
+    Engine --> Dashboard
 ```
 
-## Results so far
+The dashboard server owns viewing mode, capture, perception, inference, execution target and match lifecycle. Connecting observation stops the local match and closes its surface. Starting a local GUI match validates its prerequisites, stops the previous capture, and opens the surface only when physical input is requested. A completed GUI match stops issuing input, closes Tk and retains the final dashboard result.
 
-All numbers are measured, and each comes with the conditions it was measured
-under. The complete record, including the reversals, is in
-[`docs/DECISIONS.md`](docs/DECISIONS.md).
+## Trained policy
 
-| Experiment | Result |
-|---|---|
-| **1-ply lookahead search** vs. the greedy policy (160 paired matches, built-in heuristic opponent at 1.5× elixir, Aug 2026, earlier engine version) | win rate **0.625 → 0.944**, +0.319 (95% CI +0.24 to +0.40, p = 5.6e-12) |
-| **Distilling search back into the policy** (value-distribution targets + DAgger, 1,600 paired matches, Aug 2026) | **+0.045** win rate (95% CI +0.013 to +0.077, p = 0.007) |
-| **Engine speed** (20 seeded random-play matches, one core of an i5-13420H laptop, Sep 2026) | **~5 µs per tick** (3.3–8.5 µs as the laptop's clock varies), about 10 ms per full match; forking a match takes 7–20 µs |
+[MicroRoyaleNet](python_ai/models/net.py) has **1,899,992 trainable parameters**. The checkpoint uses the shipped 2.6 Hog Cycle deck: Hog Rider, Musketeer, Cannon, Ice Golem, Skeletons, Ice Spirit, The Log and Fireball.
 
-## Project status
+| Component | Implementation |
+| --- | --- |
+| Spatial input | 21 channels on the engine's 34 × 18 grid, totaling 12,852 values. Observations use the acting team's orientation. |
+| Scalar input | 1,125 values for elixir, hand costs and identities, battle features and opponent-card history. The perception encoder preserves the engine feature order and uses defaults for unavailable fields. |
+| CNN | Two convolution and pooling stages plus a dilated context block encode entity positions and board structure. A scalar encoder processes economy, hand and opponent history alongside that spatial representation. |
+| LSTM | A 256-unit LSTMCell carries its hidden and cell state across decisions. Both reset at each match boundary. |
+| Policy head | Selects one of four hand slots or Wait. The chosen card conditions a spatial placement head with a full-resolution residual. The decoder masks unaffordable slots and disallowed tiles. |
+| Value head | Estimates expected return from the same recurrent features. Auxiliary heads train opponent-card prediction and history representation. |
 
-See the submission above for the hackathon policy and the latest evaluation results.
+The action is a slot and an engine tile. The arena runs from x=0–17 and y=0–33, with the friendly baseline at y=0. A decision normally advances ten engine ticks. The existing legality checks apply card-specific rules for spells and troops before GUI dispatch. [Engine observation and stepping](include/core/ClashEnv.h) · [Policy decoder](python_ai/search/search.py) · [Perception encoder](python_ai/models/perception_encoder.py)
 
-Every release from v0.1.0 onward, with what changed and whether it affects
-checkpoints, is listed in [`docs/CHANGELOG.md`](docs/CHANGELOG.md).
+### Training and evaluation
 
-### Roadmap
+The training pipeline initializes gameplay weights randomly, warms the network with behavior cloning from the rules-based UtilityTeacher, and collects recurrent PPO rollouts in parallel simulator environments. PPO clips the policy update, learns a critic against rollout returns, and uses generalized advantage estimates and entropy regularization. The hackathon evaluator reports terminal simulator rewards of +1 for a win, 0 for a draw and −1 for a loss. See the training runner and shared PPO implementation for rollout and loss configuration. [Training runner](python_ai/train_hackathon.py) · [Training evidence](submission/README_SUBMISSION.md)
 
-- [x] Build from source on Linux and macOS (`pip install .`)
-- [ ] Prebuilt wheels on PyPI
-- [ ] Card data in a data file, so balance updates don't require C++ changes
-- [ ] Crown Tower damage reduction for spells
-- [ ] Opponent placement detection in `perception/`
+| Checkpoint and protocol | Result |
+| --- | --- |
+| Epoch 250, original fixed-seed sampled evaluation, built-in mirror heuristic | 50/50 wins |
+| Epoch 250, greedy paired openings against the same mirror protocol | 49/50 wins |
+| Epoch 250, greedy stage-3 UtilityTeacher across 16 decks | 4/48 wins |
+| Epoch 259, generalization-run validation seed 880001 | 20/20 mirror wins and 4/15 wins against three held-out stage-4 decks |
 
-## Repository layout
+Epoch 250 is the released default. It was selected for checkpoint compatibility, repeatable simulator evaluation and end-to-end Windows verification. The later generalization run reached epoch 266. Epoch 259 is a local candidate whose validation score does not establish a paired held-out improvement over the released build. [Baseline protocols](submission/evidence/baseline_summary.json) · [Evaluation guide](EVALUATION_GUIDE.md)
 
-| Path | Contents |
-|---|---|
-| `include/`, `src/` | The C++ engine and its pybind11 bindings |
-| `tests/` | C++ Catch2 test suite |
-| `python_ai/` | Training stack: `envs/`, `models/`, `rl/`, `trainers/`, `opponents/`, `search/`, `rewards/`, `eval/` |
-| `perception/` | Screen capture → game events → simulator state |
-| `web/viewer.html` | Replay viewer |
-| `tools/` | Environment setup and C++ audit tools |
-| `docs/` | Design specs, the decision log, runbooks and measurements. Start at [`docs/README.md`](docs/README.md) |
+## Perception and execution
 
-## Contributing
+Windows Graphics Capture binds to the selected window handle. Capture publishes one latest frame for MJPEG encoding and perception, so slow inference does not build a queue of obsolete boards. PBatch's pretrained RGB uint8 ONNX model produces tile class and ownership scores with foot offsets. Postprocessing decodes supported unit and building classes into arena coordinates. Template and embedding readers cover the hand and HUD. Timer OCR anchors the clock to the visible digits, with marked estimates during unreadable intervals. Opponent tracking estimates deployments from sequences of visible units. [Vision benchmark](VISION_UPGRADE_REPORT.md) · [Live integration](LIVE_INTEGRATION_REPORT.md)
 
-Issues and pull requests are welcome. Read
-[`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, tests and the rules for engine
-changes. A good place to start is the list of
-[good first issues](https://github.com/itzik123/ClashRoyaleAi/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
-and questions and ideas are welcome in
-[Discussions](https://github.com/itzik123/ClashRoyaleAi/discussions).
+The card reader preserves unknown and cycling slots and flags cards outside the policy's training deck. Shadow inference uses reconstructed observations and exposes validation issues. In the local GUI path, exact simulator observations drive the policy. Before a click, the controller checks card, elixir, placement, observation age, window ownership, focus and calibrated coordinates. The Tk click receipts carry the current match and decision identifiers. The simulator's recorded card play confirms deployment and supplies the next observation. Esc or Emergency stop ends the input session.
 
-## License
+Watch Live shows the selected video or arena, AI Analytics shows the current policy and counters, Vision Lab displays read-only detections and HUD inputs, Match Replays opens saved runs, and Settings changes sources and rates. The spectator canvas renders the same local match the Tk surface displays, and browser recording can export the view as WebM.
 
-Released under the [MIT License](LICENSE).
-`perception/clashroyalebuildabot/` is vendored from
-[Clash Royale Build-A-Bot](https://github.com/Pbatch/ClashRoyaleBuildABot)
-and keeps its own MIT license.
+## Measured results
 
-## Disclaimer
+| Verification | Result |
+| --- | --- |
+| Full local Tk match, epoch 250, mirror, seed 7 | **Blue wins at tick 1,800**. 180 decisions, 137 waits, 72 OS clicks received by Tk, 36 confirmed deployments and 7 preflight rejections. The surface closed after the match. |
+| Local Tk match timing | 17.31 ms median policy inference and 211.08 ms median GUI dispatch and receipt processing. |
+| Historical paired perception benchmark, 4 labelled boards / 10 units | Original detector 28.6% precision, 40% recall, 33.3% F1, 1,137.4 ms median. PBatch 85.7% precision, 60% recall, 70.6% F1, 452.8 ms median and approximately 2 tiles mean error among matched units. |
+| Final recorded-battle verification | 265.51 ms median ONNX inference, 351.5 ms full detector stage, 419.37 ms observation age and 18.26 ms policy inference. This sample did not reach the 150 ms vision target. |
+| Windows runtime | The verified dashboard used CPU PyTorch and CPU ONNX Runtime. Training and dashboard environments are separate. |
 
-This content is not affiliated with, endorsed, sponsored, or specifically
-approved by Supercell and Supercell is not responsible for it. For more
-information see [Supercell's Fan Content Policy](https://supercell.com/en/fan-content-policy/).
+The small annotated set measures a narrow deployment and arena sample. See the current submission evidence for capture, encoding and inference measurements under each workload. [Submission status](SUBMISSION_STATUS.md)
 
-ClashRoyaleEnv is a research simulator. Automating play on a real Clash Royale
-account breaks Supercell's Terms of Service.
+## Demonstration media
+
+| Read-only official-game recording | Vision Lab |
+| --- | --- |
+| ![Recorded Clash Royale pixels with detections and shadow policy; account area obscured](docs/assets/elixirmind-observation-video.png) | ![Vision Lab with sampled unit detections from a recorded battle](docs/assets/elixirmind-vision-lab.png) |
+
+| Policy analytics | Completed local match |
+| --- | --- |
+| ![Neural policy analytics](docs/assets/elixirmind-analytics.png) | ![Finished local simulator match](docs/assets/elixirmind-match-result.png) |
+
+[Local simulator preview GIF](docs/assets/elixirmind-preview.gif)
+
+[Active local GUI execution with OS click and deployment counters](docs/assets/elixirmind-autonomous-execution.png)
+
+## Install and run on Windows
+
+Use Windows 11, Git, 64-bit Python 3.11 with Tcl/Tk, and Visual Studio 2022 with the Desktop development with C++ workload. The setup script creates separate training and perception environments and builds the simulator's Python binding.
+
+```powershell
+git clone --branch submission-main https://github.com/Dhaksith-S/clash-royale-rl-agent.git
+Set-Location .\clash-royale-rl-agent
+powershell -ExecutionPolicy Bypass -File .\tools\setup_dev_env.ps1 -SkipTests
+```
+
+The shipped [epoch 250 checkpoint](submission/checkpoints/epoch_250.pt) is available in the clone. Its SHA-256 is `770da7b081ba60344f85bcd07456ef05da4b76e3159473b531a1ef0a6541489a`. To enable the faster perception backend and extended hand coverage, follow the pinned download and checksum commands for the three model files in the [external weights guide](perception/models/external/README.md). Automatic detector selection uses the bundled Build-A-Bot detector when PBatch is unavailable.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\play.ps1
+```
+
+Open [the local dashboard](http://127.0.0.1:8770/). It starts idle.
+
+1. **Read-only observation.** Open the game on the same Windows desktop. In Watch Live, use Refresh Sources, select the window, and click Connect Real Game. The portrait feed can be viewed fullscreen. Use Disconnect to end capture.
+2. **Physical local execution.** In AI Control, clear Dry run, leave the Windows desktop unlocked, and click Start autonomous AI. Let the Tk test surface retain foreground focus. Look for OS clicks sent, confirmed deployments and the match result. The physical target is the repository's Tk window.
+3. **Direct simulator.** In Live Simulator, click Start AI. This is the browser-rendered version and does not open Tk.
+4. **Recorded analysis.** Choose a saved battle in Settings or Match Replays. The viewer displays the recorded source label. Use `record_battle.ps1` to produce a local recording.
+
+If an isolated coding-agent desktop cannot see the game, run the same launcher command from regular Windows PowerShell. If the dashboard is already running, stop the old launcher with Ctrl+C before restarting it.
+
+### Train, evaluate and test
+
+```powershell
+# Bounded training example with a separate output directory
+.\python_ai\venv\Scripts\python.exe python_ai\train_hackathon.py --device cpu --updates 5 --checkpoints runs\new-training\checkpoints --log runs\new-training\progress.jsonl
+
+# Reproduce the fixed-seed sampled evaluation
+.\python_ai\venv\Scripts\python.exe python_ai\train_hackathon.py --device cpu --evaluate submission\checkpoints\epoch_250.pt
+
+# Fine-tune in a new directory after verifying the starting checkpoint
+.\python_ai\venv\Scripts\python.exe python_ai\train_generalization.py --init submission\checkpoints\epoch_250.pt --updates 25 --checkpoints runs\new-generalization\checkpoints --log runs\new-generalization\progress.jsonl
+
+# Record game frames in read-only mode
+powershell -ExecutionPolicy Bypass -File .\record_battle.ps1 -Seconds 180 -Detector auto
+
+# Regression tests
+.\perception\.venv\Scripts\python.exe -m pytest perception/tests -q
+.\python_ai\venv\Scripts\python.exe -m pytest python_ai/tests/test_demo_tools.py python_ai/tests/test_checkpoint_paths.py python_ai/tests/test_opponent_cycle_observation.py -q
+```
+
+## Project map and technology
+
+| Path | Purpose |
+| --- | --- |
+| [include/core/](include/core/) and [src/](src/) | C++17 simulator, event logging and pybind11 bindings |
+| [python_ai/](python_ai/) | PyTorch CNN–LSTM policy, PPO trainers and evaluation tools |
+| [perception/](perception/) | WGC, OpenCV/Pillow preprocessing, ONNX Runtime, tracking and input controller |
+| [web/](web/) | HTML, Canvas, MJPEG client and replay tools |
+| [docs/](docs/) and [submission/](submission/) | Setup and architecture notes, screenshots, evidence and released checkpoints |
+
+## Limitations and credits
+
+Observation quality depends on the arena, HUD scale, capture freshness and detector coverage. Hidden enemy hand and exact enemy elixir are unavailable from the screen. Full-match real-game spell event validation and expanded deck coverage remain open. Physical GUI execution uses a local simulator on an unlocked Windows desktop. The captured official client is read-only.
+
+The project builds on [itzik123/ClashRoyaleAi](https://github.com/itzik123/ClashRoyaleAi) and vendors components from [ClashRoyaleBuildABot](perception/clashroyalebuildabot/LICENSE.md). The vision pipeline optionally downloads the third-party [PBatch ONNX models](perception/models/external/README.md) under their stated MIT terms. These weights are separate from the gameplay policy trained in this repository. The [project license](LICENSE) covers this repository's code. Clash Royale game imagery appears in attributed demonstration captures. The repository's submission notes describe evaluation and model provenance, with current official hackathon rules requiring independent confirmation.

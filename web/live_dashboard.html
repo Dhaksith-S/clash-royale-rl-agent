@@ -458,6 +458,7 @@
         <div><b>LIVE GAME VIDEO</b><span>Windows Graphics Capture · read-only · dashboard is never captured</span></div>
       </div>
       <select id="quickWindowSelect" aria-label="Clash Royale game window"><option value="">Scanning game windows…</option></select>
+      <button class="btn ghost" id="quickRefreshBtn" title="Refresh available game windows">↻ Refresh</button>
       <button class="btn purple big" id="quickConnectBtn">● CONNECT REAL GAME</button>
       <button class="btn" id="quickStopBtn" disabled>Disconnect</button>
       <button class="btn ghost" id="quickFullscreenBtn" title="Fullscreen game view">⛶ Fullscreen</button>
@@ -566,7 +567,10 @@
               <div class="ai-metric"><span>Execution latency</span><b id="aiExecMs">—</b></div>
               <div class="ai-metric"><span>End-to-end</span><b id="aiTotalMs">—</b></div>
               <div class="ai-metric"><span>Decisions</span><b id="aiDecisions">0</b></div>
-              <div class="ai-metric"><span>Successful actions</span><b id="aiSuccess">0</b></div>
+              <div class="ai-metric"><span>Confirmed deployments</span><b id="aiSuccess">0</b></div>
+              <div class="ai-metric"><span>OS clicks sent</span><b id="aiPhysical">0</b></div>
+              <div class="ai-metric"><span>Simulated deployments</span><b id="aiSimulated">0</b></div>
+              <div class="ai-metric"><span>Dry-run actions</span><b id="aiDryActions">0</b></div>
               <div class="ai-metric"><span>Rejected actions</span><b id="aiRejected">0</b></div>
               <div class="ai-metric"><span>Wait decisions</span><b id="aiWaits">0</b></div>
               <div class="ai-metric" style="grid-column:1/-1"><span>Last execution result</span><b id="aiLastResult">—</b></div>
@@ -805,7 +809,7 @@
               </div>
               <div class="field">
                 <label for="detectionFps">Detection rate</label>
-                <select id="detectionFps"><option value="1">1 / s</option><option value="2" selected>2 / s</option><option value="3">3 / s</option><option value="4">4 / s</option></select>
+                <select id="detectionFps"><option value="1">1 / s</option><option value="2">2 / s</option><option value="3">3 / s</option><option value="4">4 / s</option><option value="5" selected>5 / s</option><option value="6">6 / s</option></select>
               </div>
             </div>
             <div class="two">
@@ -877,7 +881,8 @@
   let browserRecordings = [], recActive = false, recorder = null, recChunks = [];
   let recStartedAt = 0, recStartMeta = null, recEvents = [], recMime = "";
   let lastRecEventKey = "", labLastUrl = "", fx = [], confettiUntil = 0, introUntil = 0;
-  let resizeTimer = null, bootModeChosen = false;
+  let resizeTimer = null;
+  let streamRetryTimer = null, streamRetryAttempt = 0;
 
   const SETTINGS_KEY = "elixirmind.settings.v1";
   const MATCH_KEY = "elixirmind.matches.v1";
@@ -890,9 +895,11 @@
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(uiSettings())); } catch {}
   }
   function uiSettings() {
+    const choice = $("windowSelect").selectedOptions[0];
     return {
       kind: $("sourceKind").value,
-      window: $("windowSelect").value,
+      window: choice?.dataset.title || "",
+      windowHwnd: Number(choice?.value) || null,
       recording: $("recordingSelect").value,
       detector: $("detectorSelect").value,
       detectionFps: Number($("detectionFps").value),
@@ -966,34 +973,46 @@
   }
   async function command(name, extra = {}) {
     try {
-      const body = await api("/api/command", {
+      const response = await fetch("/api/command", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(Object.assign({ command: name }, extra)),
       });
+      const body = await response.json();
       if (body.state) render(body.state);
       if (!body.ok) toast(body.message || "Command rejected");
       return body;
     } catch (err) { toast("Server error: " + err.message); return null; }
   }
 
-  let sourcesLoading = false;
-  async function loadSources() {
+  let sourcesLoading = false, lastWindowsWarning = "";
+  async function loadSources(announce = false) {
     if (sourcesLoading) return;
     sourcesLoading = true;
     try {
       const [w, r] = await Promise.all([api("/api/windows"), api("/api/recordings")]);
       windowsCache = w.windows || [];
+      lastWindowsWarning = w.warning || "";
       recordingsCache = r.recordings || [];
       const wsel = $("windowSelect");
       const qsel = $("quickWindowSelect");
       if (!windowsCache.length) {
-        wsel.innerHTML = '<option value="">No game window found</option>';
-        qsel.innerHTML = '<option value="">No Clash Royale window found — open the game first</option>';
+        const msg = w.warning
+          ? "Isolated desktop (" + (w.desktop || "exebox") + ") — run .\\play.ps1 from your desktop shell"
+          : "No Clash Royale window found — open the game first";
+        wsel.innerHTML = `<option value="">${safe(msg)}</option>`;
+        qsel.innerHTML = `<option value="">${safe(msg)}</option>`;
+        if (w.warning && announce) toast(w.warning);
+        else if (announce) toast("No Clash Royale window found. Ensure Clash Royale is open and visible.");
       } else {
+        const prevW = wsel.value;
+        const prevQ = qsel.value;
         const options = windowsCache.map(x =>
-          `<option value="${safe(x.title)}">${safe(x.title)} · ${x.width}×${x.height}</option>`).join("");
+          `<option value="${Number(x.hwnd)}" data-title="${safe(x.title)}">${safe(x.title)} · ${x.width}×${x.height}</option>`).join("");
         wsel.innerHTML = options;
         qsel.innerHTML = options;
+        if (prevW && windowsCache.some(x => String(x.hwnd) === prevW)) wsel.value = prevW;
+        if (prevQ && windowsCache.some(x => String(x.hwnd) === prevQ)) qsel.value = prevQ;
+        if (announce) toast(`Found ${windowsCache.length} game window(s).`);
       }
       const rsel = $("recordingSelect");
       if (!recordingsCache.length) {
@@ -1004,10 +1023,11 @@
       }
       sourcesLoaded = true;
       const cfg = vision.config || storedSettings();
-      if (cfg.window && windowsCache.some(x => x.title === cfg.window)) {
-        wsel.value = cfg.window; qsel.value = cfg.window;
+      const configured = windowsCache.find(x => x.hwnd === cfg.windowHwnd) || windowsCache.find(x => x.title === cfg.window);
+      if (configured && !wsel.dataset.ready) {
+        wsel.value = String(configured.hwnd); qsel.value = String(configured.hwnd);
       }
-      if (!qsel.value && windowsCache.length) qsel.value = windowsCache[0].title;
+      if (windowsCache.length) wsel.dataset.ready = "1";
       if (cfg.recording && recordingsCache.some(x => x.path === cfg.recording)) rsel.value = cfg.recording;
       renderDiskRecordings();
     } catch (err) {
@@ -1042,10 +1062,7 @@
 
   // ------------------------------------------------------------------ mode
   function setMode(next) {
-    if (next === "authorized") {
-      toast("Autonomous external execution unavailable — authorized testing interface required.");
-      return;
-    }
+    if (mode !== next) clearStream();
     mode = next;
     $("modeSim").classList.toggle("active", next === "simulator");
     $("modeObs").classList.toggle("active", next === "observation");
@@ -1057,24 +1074,20 @@
     const hasVideo = !!(vision.video && vision.video.available);
     $("obsFeed").classList.toggle("hidden", next !== "observation" || !hasVideo);
     $("obsOverlay").classList.toggle("hidden", next !== "observation" || !hasVideo);
+    const activeB = activeBoard();
     $("stagePlaceholder").classList.toggle("hidden",
-      next === "observation" ? !!(vision.video && vision.video.available) :
-      !!(simState && simState.players));
-    if (next === "observation") ensureStream();
-    $("stagePill").textContent = next === "simulator" ? "SIMULATOR · LIVE" : "OBSERVATION · READ ONLY";
-    render(state);
+      next === "observation" ? hasVideo :
+      !!(activeB && activeB.players));
   }
-  $("modeSim").addEventListener("click", () => setMode("simulator"));
+  $("modeSim").addEventListener("click", () => command("select_mode", { options: {mode: "simulator"} }));
   $("modeObs").addEventListener("click", () => {
-    setMode("observation");
-    if (!vision.video || !vision.video.available) toast("Choose a game window or recorded battle, then press Connect Screen.");
+    command("select_mode", { options: {mode: "observation"} });
   });
   $("modeAuth").addEventListener("click", () =>
     toast("Autonomous external execution unavailable — authorized testing interface required."));
 
   // --------------------------------------------------------------- simulator
   $("startBtn").addEventListener("click", () => {
-    setMode("simulator");
     introUntil = performance.now() + 1600;
     command("start");
   });
@@ -1093,22 +1106,21 @@
     await connectRealGame();
   }
   async function startAiAutonomous() {
-    if (visionActive()) await command("vision_stop");
-    if (["running", "paused"].includes(state?.status)) await command("stop");
-    const config = await command("gui_config", {
-      options: { dryRun: $("aiDryRun").checked, speed: Number($("aiSpeed").value) },
-    });
-    if (!config?.ok) return;
-    if (!execution.surface?.running) {
-      const opened = await command("surface_open");
-      if (!opened?.ok) { toast(opened?.message || "Could not open the test surface."); return; }
+    if (startingAutonomous) return;
+    startingAutonomous = true;
+    $("aiAutoBtn").disabled = true;
+    const dryRun = $("aiDryRun").checked;
+    try {
+      const started = await command("autonomous_start", {
+        options: { dryRun, speed: Number($("aiSpeed").value) },
+      });
+      if (started?.ok) toast(dryRun ? "Dry-run match started." : "Autonomous match started on the local Tk surface.");
+    } finally {
+      startingAutonomous = false;
+      renderExecution();
     }
-    await command("execution_calibrate");
-    const started = await command("gui_start");
-    if (started?.ok) toast($("aiDryRun").checked
-      ? "Autonomous simulator started in dry run."
-      : "Autonomous simulator started; physical clicks target the test surface only.");
   }
+  let startingAutonomous = false;
   $("aiAnalysisBtn").addEventListener("click", startAiAnalysis);
   $("aiAutoBtn").addEventListener("click", startAiAutonomous);
   $("aiPauseBtn").addEventListener("click", () => command("gui_pause"));
@@ -1119,7 +1131,6 @@
     if (result?.ok) toast("Emergency stop: queued actions cancelled.");
   });
   $("aiCalibrateBtn").addEventListener("click", async () => {
-    await command("surface_open");
     const result = await command("execution_calibrate");
     if (result?.ok) toast("Test surface calibrated.");
   });
@@ -1134,15 +1145,16 @@
     const result = await command("surface_open");
     if (result?.ok) toast("Test surface opened.");
   });
-  $("aiDryRun").addEventListener("change", () =>
-    command("gui_config", { options: { dryRun: $("aiDryRun").checked } }));
-  $("aiSpeed").addEventListener("change", () =>
-    command("gui_config", { options: { speed: Number($("aiSpeed").value) } }));
+  $("aiSpeed").addEventListener("change", () => {
+    if (execution.running || execution.status === "paused") {
+      command("gui_config", { options: { speed: Number($("aiSpeed").value) } });
+    }
+  });
   window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && (execution.running || execution.status === "paused")) {
+    if (event.key === "Escape" && (execution.running || execution.status === "paused" || state?.status === "running")) {
       event.preventDefault();
       command("emergency");
-      toast("Emergency stop: queued GUI actions cancelled.");
+      toast("Emergency stop: queued actions cancelled.");
     }
   });
   document.querySelectorAll(".speed-btn").forEach(btn => btn.addEventListener("click", () =>
@@ -1154,7 +1166,6 @@
   }
   async function startObservation() {
     saveLocalSettings();
-    setMode("observation");
     await command("vision_start", { options: uiSettings() });
   }
   $("visionStartBtn").addEventListener("click", startObservation);
@@ -1162,26 +1173,21 @@
 
   async function connectRealGame() {
     if (!windowsCache.length) await loadSources();
-    let title = $("quickWindowSelect").value;
-    if (!title && windowsCache.length) {
-      title = windowsCache[0].title;
-      $("quickWindowSelect").value = title;
-    }
-    if (!title) {
-      toast("No Clash Royale window found. Open the official game, then press Refresh sources.");
+    const choice = $("quickWindowSelect").selectedOptions[0];
+    if (!choice?.value) {
+      toast(lastWindowsWarning || "No Clash Royale window found. Open the official game, then press ↻ Refresh.");
       return;
     }
     $("sourceKind").value = "window";
-    $("windowSelect").value = title;
+    $("windowSelect").value = choice.value;
     $("videoFps").value = "30";
     $("videoWidth").value = "0";
-    $("detectionFps").value = "2";
+    if (!$("detectionFps").value || $("detectionFps").value === "2") $("detectionFps").value = "5";
     saveLocalSettings();
-    setMode("observation");
-    toast("Connecting to " + title + " — read-only window capture.");
     await command("vision_start", { options: uiSettings() });
   }
   $("quickConnectBtn").addEventListener("click", connectRealGame);
+  $("quickRefreshBtn").addEventListener("click", () => loadSources(true));
   $("quickStopBtn").addEventListener("click", () => command("vision_stop"));
   $("quickFullscreenBtn").addEventListener("click", () => $("fullscreenBtn").click());
   $("saveSettingsBtn").addEventListener("click", async () => {
@@ -1190,21 +1196,55 @@
     if (body && body.ok) toast("Settings saved. They apply to the next observation session.");
   });
   $("saveConnectBtn").addEventListener("click", startObservation);
-  $("refreshSourcesBtn").addEventListener("click", loadSources);
+  $("refreshSourcesBtn").addEventListener("click", () => loadSources(true));
 
-  function ensureStream() {
-    if (!vision.video || !vision.video.available) return;
-    const token = String(vision.startedAt || vision.video.seq || "live");
-    const src = "/api/stream.mjpg?session=" + encodeURIComponent(token);
-    if ($("obsFeed").dataset.stream !== src) {
-      $("obsFeed").dataset.stream = src;
-      $("obsFeed").src = src;
-      $("obsFeed").classList.remove("hidden");
-      $("stagePlaceholder").classList.add("hidden");
+  function clearStream() {
+    if (streamRetryTimer) {
+      clearTimeout(streamRetryTimer);
+      streamRetryTimer = null;
+    }
+    const img = $("obsFeed");
+    if (img.dataset.stream) delete img.dataset.stream;
+    if (img.getAttribute("src")) img.removeAttribute("src");
+  }
+
+  function ensureStream(force = false) {
+    if (mode !== "observation" || !vision.video?.available) {
+      clearStream();
+      return;
+    }
+    const token = String(vision.sessionId || "");
+    const url = vision.video.ended ? "/api/video.jpg" : "/api/stream.mjpg";
+    const src = url + "?session=" + encodeURIComponent(token) +
+      (streamRetryAttempt ? "&r=" + streamRetryAttempt : "");
+    const img = $("obsFeed");
+    if (force || img.dataset.stream !== src) {
+      if (streamRetryTimer) {
+        clearTimeout(streamRetryTimer);
+        streamRetryTimer = null;
+      }
+      img.dataset.stream = src;
+      img.src = src;
+      if (mode === "observation") {
+        img.classList.remove("hidden");
+        $("stagePlaceholder").classList.add("hidden");
+      }
     }
   }
   $("obsFeed").addEventListener("error", () => {
+    if (!visionActive()) {
+      clearStream();
+      return;
+    }
     $("stagePill").textContent = "OBSERVATION · STREAM RETRY";
+    if (!streamRetryTimer) {
+      const delay = Math.min(2000, 300 * (streamRetryAttempt + 1));
+      streamRetryTimer = setTimeout(() => {
+        streamRetryTimer = null;
+        streamRetryAttempt += 1;
+        ensureStream(true);
+      }, delay);
+    }
   });
 
   // -------------------------------------------------------------- fullscreen
@@ -1340,22 +1380,19 @@
   // ------------------------------------------------------------------ render
   function render(next) {
     if (!next) return;
+    if ((next.session?.revision ?? 0) < (state?.session?.revision ?? 0)) return;
     state = next;
     vision = next.vision || {};
     execution = next.execution || {};
+    setMode(next.session?.viewingMode || "simulator");
     if (!sourcesLoaded) loadSources();
-    if (!bootModeChosen && ["live", "replay"].includes(vision.status) &&
-        !["running", "paused"].includes(next.status)) {
-      bootModeChosen = true;
-      setMode("observation");
-      return;
-    }
     const cfg = vision.config;
     if (cfg && !$("detectorSelect").dataset.init) {
       applySettingsToForm(cfg);
       $("detectorSelect").dataset.init = "1";
     }
-    if (Array.isArray(next.players) && next.players.length === 2) updateSim(next);
+    const board = activeBoard();
+    if (Array.isArray(board?.players) && board.players.length === 2) updateSim(board);
     renderHeader();
     renderWatch();
     renderExecution();
@@ -1368,31 +1405,47 @@
   }
 
   function statusOf() {
-    return mode === "observation" ? (vision.status || "idle") : (state?.status || "idle");
+    return state?.session?.match?.status || "idle";
   }
   function renderHeader() {
     const obsMode = mode === "observation";
     const board = mode === "simulator" ? activeBoard() : null;
-    const guiView = !!board && board !== state;
+    const guiView = !!board && board === execution;
     const st = obsMode ? (vision.status || "idle") : (board?.status || state?.status || "idle");
+    const isRec = obsMode && vision.config?.kind === "recording";
     $("connDot").className = "dot " + st;
+    const matchTag = board?.matchId ? " · " + board.matchId : "";
     const label = obsMode
-      ? `READ-ONLY · ${(vision.status || "idle").toUpperCase()} · ${vision.screen || "no screen"}`
+      ? `${isRec ? "RECORDED REPLAY" : "OFFICIAL GAME (READ-ONLY)"} · ${(vision.status || "idle").toUpperCase()} · ${vision.screen || "no screen"}`
       : guiView
-        ? `GUI SIMULATOR · ${String(board.status || "idle").toUpperCase()} · ${board.message || ""}`
-        : `${(state?.status || "loading").toUpperCase()} · ${state?.message || ""}`;
+        ? `GUI TEST SURFACE (${board.dryRun === false ? "LIVE CLICKS" : "DRY RUN"}${matchTag}) · ${String(board.status || "idle").toUpperCase()}`
+        : `SIMULATOR ENGINE${matchTag} · ${(state?.status || "loading").toUpperCase()} · ${state?.message || ""}`;
     $("connText").textContent = connected ? label : "DISCONNECTED";
     $("ckptChip").textContent = "epoch " + (state?.setup?.epoch ?? 250);
-    $("modeChip").textContent = mode === "simulator" ? "SIMULATOR" : "OBSERVATION";
+    $("modeChip").textContent = obsMode
+      ? (isRec ? "REPLAY" : "REAL GAME (RO)")
+      : (guiView ? "GUI SURFACE" : "SIMULATOR");
     $("stagePill").className = "pill" + (st === "error" ? " alert" : "");
-    $("stagePill").textContent = mode === "simulator"
-      ? `SIMULATOR · ${(board?.status || state?.status || "idle").toUpperCase()}`
-      : `OBSERVATION · ${(vision.status || "idle").toUpperCase()}`;
+    $("stagePill").textContent = obsMode
+      ? `${isRec ? "RECORDED REPLAY" : "OFFICIAL GAME · RO"} · ${(vision.status || "idle").toUpperCase()}`
+      : guiView
+        ? `GUI SURFACE · ${(board.status || "idle").toUpperCase()}${matchTag}`
+        : `SIMULATOR · ${(state?.status || "idle").toUpperCase()}${matchTag}`;
   }
 
   function updateSim(next) {
-    const changed = !simState || next.runId !== simState.runId || next.tick !== simState.tick;
-    if (changed) {
+    const nextKey = next.matchId || next.runId || "";
+    const curKey = simState ? (simState.matchId || simState.runId || "") : "";
+    const switchedMatch = !simState || nextKey !== curKey;
+    const changed = switchedMatch || next.tick !== simState.tick;
+    if (switchedMatch) {
+      prevSimState = next;
+      simState = next;
+      simReceivedAt = performance.now();
+      fx = [];
+      lastSimTick = -1;
+      confettiUntil = 0;
+    } else if (changed) {
       const oldUnits = new Map((simState?.units || []).map(u => [u.id, u]));
       prevSimState = simState; simState = next; simReceivedAt = performance.now();
       for (const u of next.units || []) {
@@ -1406,34 +1459,29 @@
         confettiUntil = performance.now() + 4200;
         archiveMatch(next);
       }
-      if (next.decision && next.decision.tick !== lastSimTick) {
-        lastSimTick = next.decision.tick;
-        simHistory.unshift({at: "tick " + next.decision.tick, tick: next.decision.tick,
-          cardName: next.decision.cardName, x: next.decision.x, y: next.decision.y,
-          wait: next.decision.wait, accepted: next.decision.accepted,
-          probability: next.decision.policy?.find?.(p => p.chosen)?.probability});
-        simHistory = simHistory.slice(0, 16);
-        const d = next.decision;
-        simCommentary.unshift({
-          at: new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"}),
-          kind: d.wait ? "policy" : d.accepted ? "observed" : "unknown",
-          text: d.wait ? "Neural policy selected Wait." :
-            `${d.cardName} ${d.accepted ? "deployment accepted" : "deployment rejected"} at tile (${d.x.toFixed(1)}, ${d.y.toFixed(1)}).`,
-        });
-        simCommentary = simCommentary.slice(0, 14);
-      }
+    }
+    if (changed && next.decision && next.decision.tick !== lastSimTick) {
+      lastSimTick = next.decision.tick;
+      simHistory.unshift({at: "tick " + next.decision.tick, tick: next.decision.tick,
+        cardName: next.decision.cardName, x: next.decision.x, y: next.decision.y,
+        wait: next.decision.wait, accepted: next.decision.accepted,
+        probability: next.decision.policy?.find?.(p => p.chosen)?.probability});
+      simHistory = simHistory.slice(0, 16);
+      const d = next.decision;
+      simCommentary.unshift({
+        at: new Date().toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"}),
+        kind: d.wait ? "policy" : d.accepted ? "observed" : "unknown",
+        text: d.wait ? "Neural policy selected Wait." :
+          `${d.cardName} ${d.accepted ? "deployment accepted" : "deployment rejected"} at tile (${d.x.toFixed(1)}, ${d.y.toFixed(1)}).`,
+      });
+      simCommentary = simCommentary.slice(0, 14);
     }
     if (simState.status === "finished" && simState.result) archiveMatch(simState);
   }
 
   function activeBoard() {
-    if (mode !== "simulator") return simState;
-    const directActive = ["running", "paused"].includes(state?.status);
-    const guiLive = execution && (execution.running || execution.status === "paused");
-    if (guiLive && !directActive) return execution;
-    const directIdle = !state || ["idle", "stopped"].includes(state.status);
-    if (execution && (execution.tick || 0) > 0 && directIdle) return execution;
-    return simState;
+    if (mode !== "simulator") return null;
+    return state?.session?.selectedMode === "gui_execution" ? execution : state;
   }
 
   function battleModel() {
@@ -1492,9 +1540,11 @@
     const age = v.video?.frameAgeMs;
     const stamp = v.video?.lastFrameAt;
     if (active && v.video?.available) {
-      const target = v.video.fpsTarget || 30;
-      $("quickMeta").textContent = `CAPTURE ${fmt(fps, 1)} FPS · STREAM TARGET ${fmt(target, 0)} FPS · AGE ${fmt(age, 0)} ms · ${stamp || "—"}`;
-      $("quickMeta").style.color = (v.video.stalled || v.video.black) ? "#ffb3b0" : "#9fd9ff";
+      $("quickMeta").textContent = `CAPTURE ${fmt(fps, 1)} FPS · STREAM ${fmt(v.video.fps, 1)} FPS · AGE ${fmt(age, 0)} ms · ${stamp || "—"}`;
+      $("quickMeta").style.color = (v.video.stalled || v.video.black || v.video.stale) ? "#ffb3b0" : "#9fd9ff";
+    } else if (v.status === "replay_end" && v.video?.available) {
+      $("quickMeta").textContent = `REPLAY ENDED · ${v.video.frames || 0} frames analyzed`;
+      $("quickMeta").style.color = "#f6dda2";
     } else if (v.status === "connecting") {
       $("quickMeta").textContent = "Opening Windows Graphics Capture…";
       $("quickMeta").style.color = "#f6dda2";
@@ -1508,6 +1558,7 @@
     else if (mode === "observation") {
       if (v.video?.black) problem = v.message || "The source is delivering black frames.";
       else if (v.video?.stalled) problem = v.message || "No new frames. The window may be minimized.";
+      else if (v.video?.stale) problem = "Capture frames are stale (>2s old). Check the target game window.";
     }
     err.classList.toggle("hidden", !problem);
     if (problem) err.innerHTML = '<span>⚠</span><span>' + safe(problem) + '</span>';
@@ -1520,7 +1571,9 @@
     $("redName").textContent = b.names?.red || "CIPHER";
     $("blueWho").textContent = b.subs?.blue || "";
     $("redWho").textContent = b.subs?.red || "";
-    $("scoreMeta").textContent = mode === "observation" ? (vision.screen || "observation") : "simulator";
+    $("scoreMeta").textContent = mode === "observation"
+      ? ((vision.config?.kind === "recording" ? "recorded replay" : "official game (RO)") + " · " + (vision.screen || "idle"))
+      : (activeBoard() === execution ? `gui surface (${execution.matchId || "idle"})` : `simulator (${state?.matchId || "idle"})`);
     const blueC = crownsFor(b.towers, 0), redC = crownsFor(b.towers, 1);
     [...$("blueCrowns").children].forEach((c, i) => c.classList.toggle("on", i < blueC));
     [...$("redCrowns").children].forEach((c, i) => c.classList.toggle("on", i < redC));
@@ -1529,12 +1582,19 @@
     $("elixirBar").style.width = Math.max(0, Math.min(100, b.elixir * 10)) + "%";
     $("elixirVal").textContent = fmt(b.elixir, 1);
     $("handRow").innerHTML = (b.hand || []).length
-      ? b.hand.map(c => `<div class="c ${c.id < 0 ? "unknown" : ""}"><b>${safe(c.id < 0 ? "Unknown" : c.name)}</b><span>${c.id < 0 ? "?" : c.cost}</span></div>`).join("")
+      ? b.hand.map(c => {
+          const unknown = c.id < 0 && (!c.detectedName || c.detectedName === "blank");
+          const offDeck = c.inDeck === false && !unknown;
+          const label = unknown ? (c.name || "Unknown") : c.name;
+          return `<div class="c ${unknown ? "unknown" : ""}" title="${safe(offDeck ? `${label} (off-deck for epoch_250 shadow policy)` : label)}"><b>${safe(label)}</b><span>${c.id < 0 ? "?" : c.cost}${offDeck ? "·off" : ""}</span></div>`;
+        }).join("")
       : '<div class="c unknown"><b>No hand read</b><span>—</span></div>'.repeat(4);
     $("clock").textContent = clockText(b.seconds);
     const remaining = b.seconds;
     $("battleNote").textContent = mode === "observation"
-      ? "Tower health and timer are screen estimates. Crowns reflect observed destroyed towers only."
+      ? (vision.timer?.ocrText
+        ? `Clock synced via screen OCR (${vision.timer.ocrText}). Crowns reflect observed destroyed towers.`
+        : "Tower health and timer are screen estimates. Crowns reflect observed destroyed towers only.")
       : "Exact simulator state: towers, elixir and clock are read from the engine.";
 
     $("stagePlaceholder").classList.toggle("hidden",
@@ -1543,20 +1603,23 @@
     $("sessionDevice").textContent = state.setup?.device || "—";
     $("sessionCapture").textContent = mode === "observation"
       ? (visionActive()
-        ? `${fmt((vision.capture || {}).fps, 1)} fps · ${vision.video?.width || 0}×${vision.video?.height || 0}`
-        : `${(vision.status || "off").toUpperCase()} · last frame retained`)
-      : "engine clock";
+        ? `${fmt(vision.capture?.fps, 1)} capture / ${fmt(vision.video?.fps, 1)} stream FPS · ${vision.video?.width || 0}×${vision.video?.height || 0}`
+        : `${(vision.status || "off").toUpperCase()} · ${vision.video?.available ? "last frame retained" : "disconnected"}`)
+      : (activeBoard() === execution ? "GUI test surface sync" : "engine clock");
     $("sessionDetect").textContent = mode === "observation"
-      ? `${(vision.detection || {}).backend || "—"} · ${fmt((vision.detection || {}).latencyMs, 0)} ms`
+      ? (vision.detection?.error || `${vision.detection?.backend || "—"} · ${fmt(vision.detection?.latencyMs, 0)} ms`)
       : "—";
     $("obsSourceLabel").textContent = mode === "observation"
       ? (vision.config?.kind === "recording" ? (vision.config.recording || "").split("/").slice(-2).join("/") : (vision.config?.window || "no source"))
       : "No source";
+    ensureStream();
     if (mode === "observation" && vision.video?.available) {
       $("obsFeed").classList.remove("hidden");
       $("obsOverlay").classList.remove("hidden");
-      ensureStream();
       drawObsOverlay();
+    } else {
+      $("obsFeed").classList.add("hidden");
+      $("obsOverlay").classList.add("hidden");
     }
     $("sessionNote").textContent = mode === "observation"
       ? (vision.message || "Read-only observation. No input is sent.")
@@ -1664,57 +1727,116 @@
 
   function renderExecution() {
     const ex = execution || {};
-    const stats = ex.stats || {};
-    const d = ex.decision || (mode === "observation" ? vision.decision : null) || {};
+    const exStats = ex.stats || {};
     const running = !!ex.running;
     const paused = ex.status === "paused";
-    $("aiStatusChip").textContent = String(ex.status || "idle").toUpperCase();
-    $("aiMessage").textContent = ex.message || "Observation is read-only. GUI execution is limited to the local simulator test surface.";
+    const obsSourceActive = mode === "observation";
+    const guiActiveOrRecent = state?.session?.selectedMode === "gui_execution";
+
+    const d = obsSourceActive
+      ? (vision.decision || {})
+      : (guiActiveOrRecent ? (ex.decision || {}) : (state?.decision || {}));
+    const stats = guiActiveOrRecent ? exStats : (state?.stats || {});
+    const players = obsSourceActive
+      ? []
+      : (guiActiveOrRecent ? ex.players : state?.players);
+
+    $("aiStatusChip").textContent = obsSourceActive
+      ? String(vision.status || "idle").toUpperCase()
+      : String(guiActiveOrRecent ? (ex.status || "idle") : (state?.status || "idle")).toUpperCase();
+    $("aiMessage").textContent = obsSourceActive
+      ? (vision.message || "Observation is read-only. Official game automation is disabled.")
+      : (guiActiveOrRecent
+        ? (ex.message || "GUI execution is restricted to the local test surface.")
+        : (state?.message || "Local C++ simulator active."));
     $("aiPauseBtn").disabled = !running || paused;
     $("aiResumeBtn").disabled = !paused;
     $("aiStopBtn").disabled = !["running", "paused"].includes(ex.status);
     $("aiAnalysisBtn").disabled = visionActive();
-    $("aiAutoBtn").disabled = running || paused;
-    $("aiDryRun").checked = ex.dryRun !== false;
-    if (ex.speed) $("aiSpeed").value = String(ex.speed);
-    const dry = ex.dryRun !== false;
-    $("aiModeBadge").textContent = dry ? "DRY RUN" : "LIVE GUI CLICKS";
-    $("aiModeBadge").className = "ai-badge " + (dry ? "dry" : "live");
+    $("aiAutoBtn").disabled = startingAutonomous || running || paused || !!state?.session?.transitioning;
+    $("aiDryRun").disabled = startingAutonomous || running || paused;
+    if (running || paused) $("aiDryRun").checked = ex.dryRun !== false;
+    const dry = running || paused ? ex.dryRun !== false : $("aiDryRun").checked;
+    $("aiModeBadge").textContent = obsSourceActive ? "READ-ONLY" : (dry ? "DRY RUN" : "LIVE GUI CLICKS");
+    $("aiModeBadge").className = "ai-badge " + (obsSourceActive || dry ? "dry" : "live");
+
     const decisionText = d.wait ? "Wait" : (d.cardName || "—");
     $("aiDecision").textContent = decisionText;
     $("aiTarget").textContent = d.wait || d.x == null ? "—" : `(${Math.round(d.x)}, ${Math.round(d.y)})`;
-    $("aiProb").textContent = d.probability == null ? "—" : (Number(d.probability) * 100).toFixed(1) + "%";
-    const players = ex.players || (mode === "observation" ? [] : state?.players);
-    $("aiElixir").textContent = fmt(players?.[0]?.elixir ?? vision.elixir, 1);
-    $("aiEntities").textContent = (ex.units?.length ?? vision.units?.length ?? 0);
-    $("aiAge").textContent = fmt(d.captureAgeMs ?? vision.video?.frameAgeMs, 0) + " ms";
-    $("aiVisionMs").textContent = fmt(vision.detection?.latencyMs, 0) + " ms";
-    $("aiNeuralMs").textContent = fmt(d.inferenceMs ?? vision.policy?.medianLatencyMs, 1) + " ms";
-    $("aiExecMs").textContent = fmt(d.executionMs ?? stats.lastExecutionMs ?? stats.executionLatencyMs, 1) + " ms";
-    $("aiTotalMs").textContent = fmt(d.totalMs ?? stats.endToEndMs, 1) + " ms";
-    $("aiDecisions").textContent = stats.decisions ?? vision.policy?.decisions ?? 0;
-    $("aiSuccess").textContent = stats.successfulActions ?? stats.deployments ?? 0;
-    $("aiRejected").textContent = stats.rejectedActions ?? stats.rejected ?? 0;
-    $("aiWaits").textContent = stats.waits ?? 0;
-    const last = ex.execution?.lastResult || d.execution;
-    $("aiLastResult").textContent = last
-      ? (last.ok ? (last.confirmation || "confirmed") : (last.reason || "rejected"))
+    const probVal = d.probability ?? d.policy?.find?.(p => p.chosen)?.probability;
+    $("aiProb").textContent = probVal == null ? "—" : (Number(probVal) * 100).toFixed(1) + "%";
+
+    $("aiElixir").textContent = obsSourceActive
+      ? fmt(vision.elixir, 1)
+      : fmt(players?.[0]?.elixir, 1);
+    $("aiEntities").textContent = obsSourceActive
+      ? (vision.units?.length ?? 0)
+      : ((guiActiveOrRecent ? ex.units?.length : state?.units?.length) ?? 0);
+    $("aiAge").textContent = obsSourceActive
+      ? (fmt(d.captureAgeMs ?? vision.video?.frameAgeMs, 0) + (d.captureAgeMs != null || vision.video?.frameAgeMs != null ? " ms" : ""))
       : "—";
-    const log = (ex.decisionLog || []).slice(-6).reverse();
+    $("aiVisionMs").textContent = obsSourceActive
+      ? (fmt(d.visionMs ?? vision.detection?.latencyMs, 0) + (d.visionMs != null || vision.detection?.latencyMs != null ? " ms" : ""))
+      : "—";
+    const neuralMs = obsSourceActive
+      ? (d.inferenceMs ?? vision.policy?.medianLatencyMs)
+      : (d.inferenceMs ?? stats.medianLatencyMs);
+    $("aiNeuralMs").textContent = neuralMs != null ? fmt(neuralMs, 1) + " ms" : "—";
+    const execMs = guiActiveOrRecent
+      ? (d.executionMs ?? stats.lastExecutionMs ?? stats.executionLatencyMs)
+      : null;
+    $("aiExecMs").textContent = execMs != null ? fmt(execMs, 1) + " ms" : "—";
+    const totalMs = obsSourceActive
+      ? ((d.visionMs != null && d.inferenceMs != null) ? (d.visionMs + d.inferenceMs) : neuralMs)
+      : (guiActiveOrRecent ? (d.totalMs ?? stats.endToEndMs) : neuralMs);
+    $("aiTotalMs").textContent = totalMs != null ? fmt(totalMs, 1) + " ms" : "—";
+
+    $("aiDecisions").textContent = obsSourceActive
+      ? (vision.policy?.decisions ?? 0)
+      : (stats.decisions ?? 0);
+    $("aiSuccess").textContent = obsSourceActive
+      ? 0
+      : (stats.confirmedDeployments ?? 0);
+    $("aiPhysical").textContent = obsSourceActive ? 0 : (stats.physicalInputEvents ?? 0);
+    $("aiSimulated").textContent = obsSourceActive ? 0 : (stats.simulatedActions ?? (guiActiveOrRecent ? 0 : stats.deployments) ?? 0);
+    $("aiDryActions").textContent = obsSourceActive ? 0 : (stats.dryRunActions ?? 0);
+    $("aiRejected").textContent = obsSourceActive
+      ? 0
+      : (stats.rejectedActions ?? stats.rejected ?? 0);
+    $("aiWaits").textContent = obsSourceActive ? 0 : (stats.waits ?? 0);
+
+    const last = guiActiveOrRecent ? (ex.lastDeploymentAttempt?.execution || d.execution) : null;
+    $("aiLastResult").textContent = obsSourceActive
+      ? (d.executionStatus || "Read-only shadow inference")
+      : (guiActiveOrRecent
+        ? (last ? (last.ok ? (last.confirmation || "confirmed") : (last.reason || "rejected")) : "—")
+        : (state?.status === "running" || state?.status === "finished" ? "browser simulator (no OS mouse events)" : "—"));
+    const log = obsSourceActive
+      ? (vision.decisionHistory || []).slice(-6).reverse()
+      : (guiActiveOrRecent
+        ? (ex.decisionLog || []).slice(-6).reverse()
+        : (simHistory || []).slice(0, 6));
     $("aiLog").innerHTML = log.length ? log.map(item => {
-      const stateText = item.wait ? "WAIT" : (item.confirmed ? "CONFIRMED" : (item.valid ? "PENDING" : "REJECTED"));
+      if (obsSourceActive) {
+        return `<div>#${item.id || "—"} ${safe(item.cardName)} ${item.wait ? "" : `→ (${Math.round(item.x)}, ${Math.round(item.y)})`} · SHADOW · ${fmt(item.inferenceMs, 1)} ms</div>`;
+      }
+      if (!guiActiveOrRecent) {
+        const stLabel = item.wait ? "WAIT" : (item.accepted ? "DEPLOYED" : "REJECTED");
+        return `<div>${safe(item.at || ("tick " + item.tick))} ${safe(item.cardName)} ${item.wait ? "" : `→ (${Math.round(item.x)}, ${Math.round(item.y)})`} · ${stLabel}</div>`;
+      }
+      const stateText = item.wait ? "WAIT" : (item.confirmed ? "CONFIRMED" : (item.accepted ? "DRY RUN" : "REJECTED"));
       return `<div>#${item.id} ${safe(item.cardName)} ${item.wait ? "" : `→ (${Math.round(item.x)}, ${Math.round(item.y)})`} · ${stateText} · ${fmt(item.inferenceMs, 1)} ms</div>`;
     }).join("") : "<div>No execution actions yet.</div>";
   }
 
   function updateControls() {
     const simStatus = state.status;
-    $("startBtn").disabled = visionActive() || simStatus === "running" || simStatus === "paused";
+    $("startBtn").disabled = simStatus === "running" || simStatus === "paused" || !!state.session?.transitioning;
     $("pauseBtn").disabled = simStatus !== "running";
     $("resumeBtn").disabled = simStatus !== "paused";
     $("stopBtn").disabled = !["running", "paused"].includes(simStatus);
     $("restartBtn").disabled = simStatus === "idle" || simStatus === "loading";
-    $("emergencyBtn").disabled = !["running", "paused"].includes(simStatus) && !visionActive();
+    $("emergencyBtn").disabled = !["running", "paused"].includes(simStatus) && !visionActive() && !execution.running;
     $("visionStartBtn").disabled = visionActive() || (vision.status === "connecting");
     $("visionStopBtn").disabled = !visionActive();
     document.querySelectorAll(".speed-btn").forEach(btn =>
@@ -1746,8 +1868,8 @@
     $("aAccepted").textContent = isObs ? (v.units || []).length + " live" : (sim.deployments || 0);
     $("aRejected").textContent = isObs ? (v.detection?.unsupported?.length || 0) + " unsup." : (sim.rejected || 0);
     $("aLatency").textContent = isObs ? fmt(v.policy?.medianLatencyMs, 1) : fmt(sim.medianLatencyMs, 1);
-    $("aCaptureFps").textContent = fmt(v.capture?.fps, 1);
-    $("aDetectMs").textContent = fmt(v.detection?.latencyMs, 0);
+    $("aCaptureFps").textContent = isObs ? fmt(v.capture?.fps, 1) : "—";
+    $("aDetectMs").textContent = isObs ? fmt(v.detection?.latencyMs, 0) : "—";
 
     const d = currentDecision();
     renderPolicy($("analyticsPolicy"), d);
@@ -1929,9 +2051,33 @@
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, r.width, r.height);
-    drawEntityOverlay(ctx, containedRect(img), vision);
+    const rect = containedRect(img);
+    drawEntityOverlay(ctx, rect, vision);
+    const d = vision.decision;
+    if (d && !d.wait && d.x != null && d.y != null) {
+      const tx = rect.x + ((Number(d.x) + 0.5) / 18.0) * rect.w;
+      const ty = rect.y + (1.0 - (Number(d.y) + 0.5) / 34.0) * rect.h;
+      ctx.save();
+      ctx.strokeStyle = "#ffd968";
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(tx, ty, 13, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(tx - 16, ty); ctx.lineTo(tx + 16, ty); ctx.moveTo(tx, ty - 16); ctx.lineTo(tx, ty + 16); ctx.stroke();
+      const label = `SHADOW: ${d.cardName} (${Math.round((d.probability || 0) * 100)}%)`;
+      ctx.font = "700 9.5px Inter, system-ui";
+      const tw = ctx.measureText(label).width + 10;
+      const lx = Math.max(rect.x + 2, Math.min(rect.x + rect.w - tw - 2, tx - tw / 2));
+      const ly = Math.max(rect.y + 2, ty + 16);
+      ctx.fillStyle = "rgba(4,8,13,.88)"; ctx.fillRect(lx, ly, tw, 15);
+      ctx.fillStyle = "#ffd968"; ctx.fillText(label, lx + 5, ly + 11);
+      ctx.restore();
+    }
   }
-  $("obsFeed").addEventListener("load", () => { setTimeout(drawObsOverlay, 20); });
+  $("obsFeed").addEventListener("load", () => {
+    streamRetryAttempt = 0;
+    setTimeout(drawObsOverlay, 20);
+  });
   setInterval(() => {
     if (mode === "observation" && activeTab === "watch") drawObsOverlay();
   }, 250);
@@ -1989,7 +2135,8 @@
     vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.32)");
     actx.fillStyle = vg; actx.fillRect(0, 0, W, H);
 
-    if (!simState || !simState.players) {
+    const active = activeBoard();
+    if (!active || !active.players) {
       actx.fillStyle = "rgba(4,9,15,.58)"; actx.fillRect(0, 0, W, H);
       actx.fillStyle = "#eaf3ff"; actx.textAlign = "center";
       actx.font = "800 20px Inter, system-ui";
@@ -2002,7 +2149,7 @@
     b.towers.forEach(t => drawTowerSprite(t, t.team, now));
     const alpha = Math.min(1, (now - simReceivedAt) / 420);
     const prev = new Map((prevSimState?.units || []).map(u => [u.id, u]));
-    const units = (simState.units || []).slice().sort((a, b2) => b2.y - a.y);
+    const units = (active.units || []).slice().sort((a, b2) => b2.y - a.y);
     const labelled = new Set();
     for (const u of units) {
       let ux = u.x, uy = u.y;
@@ -2012,7 +2159,7 @@
       const first = !labelled.has(key); labelled.add(key);
       drawUnitSprite(u, ux, uy, first, now);
     }
-    drawDeployment(simState.decision);
+    drawDeployment(active.decision);
     updateFx(now);
     if (now < introUntil) drawIntro(now);
   }

@@ -2,9 +2,17 @@
 
 ## Recommendation and training status
 
-Keep **epoch 250** for the demo. MicroRoyaleNet uses a CNN, a 256-unit LSTM, and recurrent PPO. It has **1,899,992 trainable parameters** and a **13,977-float observation**. The policy was initialized randomly, warmed up by imitation of simulator-generated play, and trained locally. The original run finished 250 epochs and 1,250 PPO updates with 7,994 completed episodes in about four hours.
+The launcher defaults to the tracked **epoch 250** checkpoint at `submission/checkpoints/epoch_250.pt`. MicroRoyaleNet uses a CNN, a 256-unit LSTM, and recurrent PPO. It has **1,899,992 trainable parameters** and a **13,977-float observation**. The policy was initialized randomly, warmed up by imitation of simulator-generated play, and trained locally. The original run finished 250 epochs and 1,250 PPO updates with 7,994 completed episodes in about four hours.
 
-The separate CUDA fine-tune was active at the last process check. The latest evaluated checkpoint was **epoch 258, update 1450, 9,449 episodes**, with 200 PPO updates remaining to the target of 1650. Training code, dependencies, logs, checkpoints and the compiled engine were preserved. Both epoch 250 copies still hash to `770da7b081ba60344f85bcd07456ef05da4b76e3159473b531a1ef0a6541489a`.
+The separate CUDA generalization run completed at **epoch 266 (1,650 PPO updates, 10,920 episodes)** on `runs/hackathon-generalization/`. On validation seed `880001` (`compare_checkpoints.py`), **epoch 259** leads the shortlist (`1.000` over `n=20` built-in mirror games and `0.267` over `n=15` held-out stage 4 games, including `0.800` on Graveyard Control), followed by **epoch 254** (`1.000` mirror, `0.200` held-out). Both epoch 250 and the shortlisted epochs pass `25/25 (100%)` standalone greedy mirror checks (`seed=71501`), while the full paired 16-deck stage 4 evaluation (`demo.ps1 -Mode 9 -Seed 20261206`) remains pending before promoting a fine-tuned candidate over `epoch_250.pt`. Both epoch 250 copies still hash to `770da7b081ba60344f85bcd07456ef05da4b76e3159473b531a1ef0a6541489a`.
+
+## Live application & optimization update (`submission-main`)
+
+The interactive dashboard binds read-only WGC to the selected window handle, excludes dashboard and browser surfaces, and publishes MJPEG independently of perception. The server serializes mode changes and stops the previous worker before starting the next mode. Capture and encoder FPS have separate counters. An isolated Windows desktop receives a regular PowerShell launch hint.
+
+PBatch ONNX sessions are reused. The optional card embedder identifies broader card art than the original deck-constrained templates. The runtime displays unknown and off-deck results explicitly. Clock OCR anchors from the visible HUD. The previous wall-clock estimate began at the first recognized battle frame, which gave a wrong countdown when attaching mid-match.
+
+Three seed-7 local GUI runs reached tick 1,800 with Blue winning and 36 confirmed deployments in each. They tested Windows OS input with the project Tk surface in the foreground. A click receipt requires the issued match and decision identities and the intended slot and tile. Engine confirmation requires a recorded card play. The first two runs sent 86 clicks each. The final gate checks the engine's play conditions on a snapshot before input and reduced that count to 72. [Current match and stage measurements](SUBMISSION_STATUS.md)
 
 ## Real-game capture and perception
 
@@ -22,7 +30,7 @@ A six-second read-only Windows Graphics Capture smoke landed **inside a real bat
 
 The detector confused Bowler with Archer in two reviewed boards, labelled a friendly Cannon as enemy in one, and intermittently missed the X-Bow. The deck-restricted hand reader recognized the three visible Fireball slots and rejected the other visible slots in this mismatched-deck clip. Two one-elixir errors occurred around the Fireball cast. The short clip does not establish a deployment recall estimate, and the count of withheld candidates is separate from manually established precision and recall. Unit tiles were estimated from the visible grid, so this sample cannot validate arena calibration across skins and window sizes.
 
-The revised loop primes its tracker from the first recognized arena frame before the match gate opens, stages deployment confirmation at a 0.55 detector-score threshold, pairs first-sighting ticks with their capture timestamps, suppresses near-identical overlapping boxes, and withholds contradictory team reads from the policy input. Per-slot raw identity scores and margins remain in diagnostics. Result screens and capture gaps start a fresh segment and recurrent state. An offline `--clock-anchor FRAME:SECONDS_REMAINING` supports a visible regular-time clock reading and flags uncertain opponent elixir when the recording starts mid-match. The automatic clock is still a first-visible-frame estimate.
+The offline loop primes its tracker from the first recognized arena frame, stages deployment confirmation at a 0.55 detector-score threshold, pairs sightings with capture timestamps and withholds contradictory team reads. The offline `--clock-anchor FRAME:SECONDS_REMAINING` accepts a visible regular-time clock reading. The dashboard's timer uses its separate OCR anchor.
 
 Raw PNGs and annotated images stay local. The label set and both scores are under `runs/resume-validation/clip-manual-labels.json`, `clip-score-before.json` and `clip-score-after.json`. The raw source is `runs/resume-validation/recorder-lobby/raw` and revised telemetry is `runs/resume-validation/clip-reanalysis/debug.jsonl`.
 
