@@ -145,6 +145,35 @@ def test_gui_surface_fifo_click_matching():
     assert surface.wait_for_clicks(mark, 2, (9, 12), timeout=0.1)[0]
 
 
+def test_gui_surface_deployment_approval_roundtrip():
+    import types
+    from live.execution import ActionRequest
+    from live.gui_sim import GuiSurface
+
+    surface = GuiSurface("tok123")
+    # Pretend the launched surface is still open; no Tk process is needed here.
+    surface.process = types.SimpleNamespace(poll=lambda: None)
+    request = ActionRequest("m-1", 3, 0, (9.0, 10.0))
+    stop = threading.Event()
+
+    assert not surface.submit_approval({"token": "bad", "approve": True})[0]
+    assert not surface.submit_approval({"token": "tok123", "approve": "yes"})[0]
+    # An answer for a different decision must not authorise this one.
+    assert surface.submit_approval({"token": "tok123", "matchId": "m-1",
+                                    "decisionId": 2, "approve": False})[0]
+    assert not surface.wait_for_approval(request, stop, timeout=0.1)
+    # A yes is single-use and must name this match and decision id.
+    assert surface.submit_approval({"token": "tok123", "matchId": "m-1",
+                                    "decisionId": 3, "approve": True})[0]
+    assert surface.wait_for_approval(request, stop, timeout=0.5)
+    assert not surface.wait_for_approval(request, stop, timeout=0.1)
+    # A stop request reads as "no" even with a fresh yes waiting.
+    assert surface.submit_approval({"token": "tok123", "matchId": "m-1",
+                                    "decisionId": 3, "approve": True})[0]
+    stop.set()
+    assert not surface.wait_for_approval(request, stop, timeout=0.5)
+
+
 def test_gui_sim_invalid_actions_advance_ticks_and_complete_match(engine):
     import sys
     sys.path.insert(0, str(ROOT / "python_ai"))

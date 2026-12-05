@@ -243,6 +243,8 @@
   .hand .c b { display: block; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
   .hand .c span { font-size: 9px; color: var(--purple); font-weight: 800; }
   .hand .c.unknown { border-style: dashed; opacity: .6; }
+  .hand .c.want { border-color: rgba(255,217,104,.75); background: linear-gradient(160deg, #2b2414, #191a12); box-shadow: 0 0 0 1px rgba(255,217,104,.22), 0 0 14px rgba(255,217,104,.1); }
+  .hand .c.want span { color: var(--gold); }
 
   /* action */
   .action-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
@@ -549,6 +551,7 @@
             </div>
             <div class="ai-row">
               <label><input type="checkbox" id="aiDryRun" checked> Dry run</label>
+              <label title="Ask yes/no on the test surface before every deployment"><input type="checkbox" id="aiConfirm" checked> Ask before each deploy</label>
               <label>Speed <select id="aiSpeed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8" selected>8×</option></select></label>
               <button class="btn ghost" id="aiCalibrateBtn">Calibrate</button>
               <button class="btn ghost" id="aiPreviewBtn">Preview</button>
@@ -1110,11 +1113,14 @@
     startingAutonomous = true;
     $("aiAutoBtn").disabled = true;
     const dryRun = $("aiDryRun").checked;
+    const confirm = $("aiConfirm").checked;
     try {
       const started = await command("autonomous_start", {
-        options: { dryRun, speed: Number($("aiSpeed").value) },
+        options: { dryRun, confirm, speed: Number($("aiSpeed").value) },
       });
-      if (started?.ok) toast(dryRun ? "Dry-run match started." : "Autonomous match started on the local Tk surface.");
+      if (started?.ok) toast(mode === "observation"
+        ? "Switched to the local simulator. The official client is never driven."
+        : (dryRun ? "Dry-run match started." : "Autonomous match started on the local Tk surface."));
     } finally {
       startingAutonomous = false;
       renderExecution();
@@ -1581,12 +1587,15 @@
     renderDots("redDots", b.towers.filter(t => t.team === 1));
     $("elixirBar").style.width = Math.max(0, Math.min(100, b.elixir * 10)) + "%";
     $("elixirVal").textContent = fmt(b.elixir, 1);
-    $("handRow").innerHTML = (b.hand || []).length
-      ? b.hand.map(c => {
+    const hand = b.hand || [];
+    const call = mode === "observation" ? coachCall(vision.decision, vision.elixir) : null;
+    $("handRow").innerHTML = hand.length
+      ? hand.map((c, i) => {
           const unknown = c.id < 0 && (!c.detectedName || c.detectedName === "blank");
           const offDeck = c.inDeck === false && !unknown;
           const label = unknown ? (c.name || "Unknown") : c.name;
-          return `<div class="c ${unknown ? "unknown" : ""}" title="${safe(offDeck ? `${label} (off-deck for epoch_250 shadow policy)` : label)}"><b>${safe(label)}</b><span>${c.id < 0 ? "?" : c.cost}${offDeck ? "·off" : ""}</span></div>`;
+          const want = call && call.slot === i && !call.short && !call.hold;
+          return `<div class="c ${unknown ? "unknown" : ""}${want ? " want" : ""}" title="${safe(offDeck ? `${label} (off-deck for epoch_250 shadow policy)` : label)}"><b>${safe(label)}</b><span>${c.id < 0 ? "?" : c.cost}${offDeck ? "·off" : ""}</span></div>`;
         }).join("")
       : '<div class="c unknown"><b>No hand read</b><span>—</span></div>'.repeat(4);
     $("clock").textContent = clockText(b.seconds);
@@ -1645,6 +1654,26 @@
   function currentDecision() {
     if (mode === "observation") return vision.decision || null;
     return activeBoard()?.decision || null;
+  }
+
+  // The coach reads the same shadow decision the policy produced: card, lane and
+  // affordability. It never deploys anything — the human stays the actuator.
+  function coachCall(d, elixir) {
+    if (!d || d.x == null || d.y == null) return null;
+    const x = Number(d.x), y = Number(d.y);
+    const lane = x < 8.5 ? "left lane" : "right lane";
+    const half = y > 17.5 ? "enemy half" : "your half";
+    const slot = d.slot == null ? null : Number(d.slot);
+    const cost = slot != null && d.hand && d.hand[slot] ? Number(d.hand[slot].cost) : null;
+    const purse = Number.isFinite(Number(elixir)) ? Number(elixir) : null;
+    const short = !d.wait && cost != null && purse != null && purse + 0.05 < cost;
+    if (d.wait) return { slot: null, short: false, hold: true, tone: "hold",
+                         text: `HOLD · ${purse != null ? purse.toFixed(1) + " elixir" : "bank elixir"}` };
+    const pct = Math.round(Number(d.probability || 0) * 100);
+    return {
+      slot, short, hold: false, tone: short ? "short" : "play",
+      text: `${d.cardName} · ${lane}, ${half} · ${pct}%` + (short ? ` · needs ${cost}` : ""),
+    };
   }
 
   function renderDecision(d, b) {
@@ -1744,18 +1773,34 @@
     $("aiStatusChip").textContent = obsSourceActive
       ? String(vision.status || "idle").toUpperCase()
       : String(guiActiveOrRecent ? (ex.status || "idle") : (state?.status || "idle")).toUpperCase();
+    const coach = obsSourceActive ? coachCall(d, vision.elixir) : null;
     $("aiMessage").textContent = obsSourceActive
-      ? (vision.message || "Observation is read-only. Official game automation is disabled.")
+      ? (coach
+        ? `Coach: ${coach.text} — you place the card. Observation never sends input.`
+        : (vision.message || "Observation is read-only. Official game automation is disabled."))
       : (guiActiveOrRecent
-        ? (ex.message || "GUI execution is restricted to the local test surface.")
+        ? (ex.pendingApproval
+          ? `Waiting for your answer on the test surface: deploy ${ex.pendingApproval.cardName || "card"}? Press Y to approve or N to decline.`
+          : (ex.message || "GUI execution is restricted to the local test surface."))
         : (state?.message || "Local C++ simulator active."));
     $("aiPauseBtn").disabled = !running || paused;
     $("aiResumeBtn").disabled = !paused;
     $("aiStopBtn").disabled = !["running", "paused"].includes(ex.status);
     $("aiAnalysisBtn").disabled = visionActive();
     $("aiAutoBtn").disabled = startingAutonomous || running || paused || !!state?.session?.transitioning;
+    if (obsSourceActive) {
+      $("aiAutoBtn").textContent = "Play in local simulator";
+      $("aiAutoBtn").title = "The official client stays read-only; autonomous play runs on the local Tk test surface.";
+      $("aiAnalysisBtn").textContent = visionActive() ? "Coach running" : "Start coach";
+    } else {
+      $("aiAutoBtn").textContent = "Start autonomous AI";
+      $("aiAutoBtn").title = "";
+      $("aiAnalysisBtn").textContent = "Start analysis";
+    }
     $("aiDryRun").disabled = startingAutonomous || running || paused;
+    $("aiConfirm").disabled = startingAutonomous || running || paused;
     if (running || paused) $("aiDryRun").checked = ex.dryRun !== false;
+    if (running || paused) $("aiConfirm").checked = ex.confirmDeployments !== false;
     const dry = running || paused ? ex.dryRun !== false : $("aiDryRun").checked;
     $("aiModeBadge").textContent = obsSourceActive ? "READ-ONLY" : (dry ? "DRY RUN" : "LIVE GUI CLICKS");
     $("aiModeBadge").className = "ai-badge " + (obsSourceActive || dry ? "dry" : "live");
@@ -1824,7 +1869,7 @@
         const stLabel = item.wait ? "WAIT" : (item.accepted ? "DEPLOYED" : "REJECTED");
         return `<div>${safe(item.at || ("tick " + item.tick))} ${safe(item.cardName)} ${item.wait ? "" : `→ (${Math.round(item.x)}, ${Math.round(item.y)})`} · ${stLabel}</div>`;
       }
-      const stateText = item.wait ? "WAIT" : (item.confirmed ? "CONFIRMED" : (item.accepted ? "DRY RUN" : "REJECTED"));
+      const stateText = item.wait ? "WAIT" : (item.declined ? "DECLINED" : (item.confirmed ? "CONFIRMED" : (item.accepted ? "DRY RUN" : "REJECTED")));
       return `<div>#${item.id} ${safe(item.cardName)} ${item.wait ? "" : `→ (${Math.round(item.x)}, ${Math.round(item.y)})`} · ${stateText} · ${fmt(item.inferenceMs, 1)} ms</div>`;
     }).join("") : "<div>No execution actions yet.</div>";
   }
@@ -2071,6 +2116,24 @@
       const ly = Math.max(rect.y + 2, ty + 16);
       ctx.fillStyle = "rgba(4,8,13,.88)"; ctx.fillRect(lx, ly, tw, 15);
       ctx.fillStyle = "#ffd968"; ctx.fillText(label, lx + 5, ly + 11);
+      ctx.restore();
+    }
+    const call = coachCall(d, vision.elixir);
+    if (call) {
+      ctx.save();
+      ctx.font = "800 10px Inter, system-ui";
+      const text = "COACH \u25b8 " + call.text;
+      const tw = ctx.measureText(text).width + 14;
+      const bx = rect.x + Math.max(2, (rect.w - tw) / 2), by = rect.y + 6;
+      ctx.fillStyle = call.short ? "rgba(58,14,14,.92)"
+        : (call.hold ? "rgba(8,14,22,.88)" : "rgba(4,8,13,.9)");
+      roundRect(ctx, bx, by, tw, 19, 5);
+      ctx.fill();
+      ctx.strokeStyle = call.short ? "rgba(255,100,97,.72)" : "rgba(255,217,104,.55)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = call.short ? "#ffb3b0" : (call.hold ? "#c8d8ed" : "#ffd968");
+      ctx.fillText(text, bx + 7, by + 13);
       ctx.restore();
     }
   }

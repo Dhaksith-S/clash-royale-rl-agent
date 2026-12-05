@@ -345,6 +345,9 @@ class LiveSession:
                 "status": gui_snap.get("status", "idle") if gui_selected else "idle",
                 "running": gui_selected and bool(gui_snap.get("running")),
                 "dryRun": bool(gui_snap.get("dryRun", True)),
+                "confirmDeployments": bool(gui_snap.get("confirmDeployments", True)),
+                "pendingApproval": gui_snap.get("pendingApproval"),
+                "declinedDeployments": g_stats.get("declinedDeployments", 0),
                 "allowed": self.net is not None and self._requested_mode != "observation",
                 "authorizedExternal": False,
                 "targetWindow": gui_snap.get("targetWindow"),
@@ -422,7 +425,9 @@ class LiveSession:
             def start_gui():
                 if name == "gui_restart":
                     self.gui.stop("Restarting", close_surface=True)
-                ok, message = self.gui.configure(speed=options.get("speed"), dry_run=options.get("dryRun"))
+                ok, message = self.gui.configure(speed=options.get("speed"),
+                                                 dry_run=options.get("dryRun"),
+                                                 confirm=options.get("confirm"))
                 if not ok:
                     return ok, message
                 with self._cond:
@@ -440,7 +445,8 @@ class LiveSession:
         if name == "gui_config":
             options = options or {}
             return self.gui.configure(speed=options.get("speed"),
-                                     dry_run=options.get("dryRun"))
+                                     dry_run=options.get("dryRun"),
+                                     confirm=options.get("confirm"))
         if name in ("surface_open", "gui_surface_open"):
             if self._requested_mode == "observation":
                 return False, "Select Live Simulator to open the local test surface."
@@ -889,6 +895,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if route == "/api/gui_surface/armed":
             ok, message = self.server.session.gui.surface.acknowledge_action(payload)
+            self._json({"ok": ok, "message": message}, status=200 if ok else 403)
+            return
+        if route == "/api/gui_surface/approval":
+            ok, message = self.server.session.gui.surface.submit_approval(payload)
             self._json({"ok": ok, "message": message}, status=200 if ok else 403)
             return
         if route == "/api/gui_surface/close":

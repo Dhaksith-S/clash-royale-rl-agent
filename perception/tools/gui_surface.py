@@ -82,6 +82,10 @@ class Surface:
         self._last_focus_req = 0
         self._last_match_id = None
         self._pending_action = None
+        self._approval = None
+        self._approval_answered = None
+        self._approval_answered_for = None
+        self._approval_buttons = {}
         self._last_connection = time.monotonic()
         self._registered = False
         self._post_queue: queue.Queue[tuple[str, dict]] = queue.Queue(maxsize=128)
@@ -100,6 +104,9 @@ class Surface:
         self.canvas.bind("<Button-1>", self.on_click)
         root.bind("<Configure>", self.on_resize)
         root.bind("<Escape>", self.on_escape)
+        # The deployment prompt is answered here, before any click is sent.
+        for key, approve in (("y", True), ("Y", True), ("n", False), ("N", False)):
+            root.bind(f"<{key}>", lambda _event, ok=approve: self.answer_approval(ok))
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(250, self.focus_surface)
         root.after(1200, self.ensure_visible)
@@ -171,7 +178,33 @@ class Surface:
         except queue.Full:
             self.last_error = f"POST {route}: outgoing queue full"
 
+    def answer_approval(self, approve: bool):
+        """Report the operator's yes/no for the pending deployment."""
+        pending = self._approval
+        if not pending or self._approval_answered is not None:
+            return
+        # Clear the prompt here, not on the next poll: the approved clicks arrive
+        # within ~50 ms and would otherwise be swallowed as prompt clicks.
+        self._approval = None
+        self._approval_answered = bool(approve)
+        self._approval_answered_for = pending.get("decisionId")
+        self.post("/api/gui_surface/approval", {
+            "token": self.token,
+            "matchId": pending.get("matchId"),
+            "decisionId": pending.get("decisionId"),
+            "approve": bool(approve),
+            "at": time.time(),
+        })
+        self.redraw()
+
     def on_click(self, event):
+        if self._approval:
+            # The arena is not live until the prompt is answered.
+            for name, (bx0, by0, bx1, by1) in self._approval_buttons.items():
+                if bx0 <= event.x <= bx1 and by0 <= event.y <= by1:
+                    self.answer_approval(name == "yes")
+                    return
+            return
         w = max(1, self.canvas.winfo_width() or self.width)
         h = max(1, self.canvas.winfo_height() or self.height)
         self.width, self.height = w, h
@@ -213,12 +246,21 @@ class Surface:
                     if mid != self._last_match_id:
                         self._last_match_id = mid
                         self.last_click = None
+                        self._approval = None
+                        self._approval_answered = None
+                        self._approval_answered_for = None
                     self.state = data
                     pending = data.get("pendingAction")
                     if pending != self._pending_action:
                         self._pending_action = pending
                         if pending:
                             self.post("/api/gui_surface/armed", {"token": self.token, **pending})
+                    approval = data.get("pendingApproval")
+                    if approval and approval.get("decisionId") == self._approval_answered_for:
+                        approval = None      # already answered; do not re-arm
+                    if approval != self._approval:
+                        self._approval = approval
+                        self._approval_answered = None
                     self.last_error = ""
                     req_id = int(((data.get("surface") or {}).get("focusReq") or 0))
                     if req_id > self._last_focus_req:
@@ -382,7 +424,41 @@ class Surface:
         if result:
             c.create_text(w / 2, ay0 + 20, text=str(result), fill=GOLD,
                           font=("Segoe UI", 14, "bold"))
+        self.draw_approval(c, w, h)
         self.root.after(66, self.redraw)
+
+    def draw_approval(self, c, w, h):
+        """Modal yes/no deployment prompt.  Nothing is clicked until it is answered."""
+        pending = self._approval
+        self._approval_buttons = {}
+        if not pending:
+            return
+        bw, bh = min(w - 32, 460), 216
+        x0, y0 = (w - bw) // 2, max(60, int(h * 0.30))
+        c.create_rectangle(x0, y0, x0 + bw, y0 + bh, fill="#101a2b", outline=GOLD, width=2)
+        c.create_text(x0 + bw / 2, y0 + 24, text="DEPLOY THIS PLAY?", fill=GOLD,
+                      font=("Segoe UI", 13, "bold"))
+        tile = pending.get("tile") or []
+        where = (f"({float(tile[0]):.1f}, {float(tile[1]):.1f})" if len(tile) == 2 else "—")
+        c.create_text(x0 + bw / 2, y0 + 56,
+                      text=f"{pending.get('cardName') or 'card'}  →  {where}",
+                      fill=TEXT, font=("Segoe UI", 11, "bold"))
+        c.create_text(x0 + bw / 2, y0 + 82,
+                      text=(f"slot {pending.get('slot')} · elixir {pending.get('elixir', 0.0)} · "
+                            f"policy {100.0 * float(pending.get('probability') or 0.0):.1f}%"),
+                      fill=MUTED, font=("Consolas", 8))
+        btn_y0, btn_h = y0 + 104, 58
+        yes = (x0 + 24, btn_y0, x0 + bw / 2 - 12, btn_y0 + btn_h)
+        no = (x0 + bw / 2 + 12, btn_y0, x0 + bw - 24, btn_y0 + btn_h)
+        for rect, label, color in ((yes, "YES  (Y)", GREEN), (no, "NO  (N)", RED)):
+            c.create_rectangle(*rect, fill="#16233a", outline=color, width=2)
+            c.create_text((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2,
+                          text=label, fill=color, font=("Segoe UI", 11, "bold"))
+        self._approval_buttons = {"yes": yes, "no": no}
+        c.create_text(x0 + bw / 2, y0 + 182,
+                      text=("ANSWER SENT" if self._approval_answered is not None
+                            else "No click is sent until you answer · N declines and plays on"),
+                      fill=MUTED, font=("Consolas", 7))
 
     def draw_tower(self, c, tower, ax0, ay0, ax1, ay1):
         x, y = float(tower.get("x", 9)), float(tower.get("y", 16))

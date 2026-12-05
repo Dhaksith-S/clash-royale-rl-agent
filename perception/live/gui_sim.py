@@ -6,6 +6,10 @@ two real mouse clicks have landed on the local Tk test surface and the surface
 has reported both coordinates back.  A missing click, wrong slot, wrong tile,
 focus loss or emergency stop rejects the action and stops the match.
 
+Before any physical deployment the operator is asked on the test surface
+("deploy this play? yes/no").  A decline skips the deployment: the match keeps
+running, the clock advances and no click is sent.
+
 This is the validation surface for a future authorized external environment.
 It is intentionally not connected to the official game.
 """
@@ -58,6 +62,9 @@ CE = clash_royale_env.ClashRoyaleEnv
 SKIP = 10
 TICKS_PER_SECOND = 10.0
 REGULATION_TICKS = 1800
+# How long the operator has to answer a deployment prompt before it is treated
+# as "no".  The match waits on the surface, so this is the only bound on it.
+APPROVAL_TIMEOUT_S = 30.0
 RESULT_NAMES = {1.0: "Blue wins", 0.5: "Draw", 0.0: "Red wins"}
 
 
@@ -140,6 +147,7 @@ class GuiSurface:
         self.last_error = ""
         self.focus_req = 0
         self._armed = None
+        self._approval = None
 
     @property
     def running(self):
@@ -225,6 +233,43 @@ class GuiSurface:
             self._click_cond.notify_all()
         return True, "action received by the surface"
 
+    def submit_approval(self, payload: dict) -> tuple[bool, str]:
+        """Record the operator's yes/no answer for the pending deployment."""
+        if payload.get("token") != self.token:
+            return False, "invalid surface token"
+        if not isinstance(payload.get("approve"), bool):
+            return False, "approve must be true or false"
+        with self._click_cond:
+            self._approval = {
+                "matchId": payload.get("matchId"),
+                "decisionId": payload.get("decisionId"),
+                "approve": bool(payload.get("approve")),
+                "at": float(payload.get("at") or time.time()),
+            }
+            self._click_cond.notify_all()
+        return True, "approval recorded"
+
+    def wait_for_approval(self, action, stop, timeout: float = APPROVAL_TIMEOUT_S) -> bool:
+        """Block until the operator answers yes or no for this decision.
+
+        Only a fresh yes for this exact match and decision id lets a click fly.
+        A timeout, a stop request or a closed surface all read as "no".
+        """
+        deadline = time.monotonic() + timeout
+        with self._click_cond:
+            while not stop.is_set() and self.running:
+                answer = self._approval
+                if (answer is not None and
+                        (answer["matchId"], answer["decisionId"]) ==
+                        (action.match_id, action.decision_id)):
+                    self._approval = None
+                    return bool(answer["approve"])
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._click_cond.wait(min(0.05, remaining))
+        return False
+
     def wait_until_armed(self, action, stop, timeout=0.75):
         deadline = time.monotonic() + timeout
         with self._click_cond:
@@ -303,7 +348,7 @@ class GuiSimRunner:
 
     def __init__(self, net, deck, opp_deck, device, seed, *, port: int,
                  max_ticks: int = REGULATION_TICKS, speed: float = 8.0,
-                 log=None):
+                 confirm: bool = True, log=None):
         self.net = net
         self.deck = list(deck)
         self.opp_deck = list(opp_deck)
@@ -312,6 +357,8 @@ class GuiSimRunner:
         self.port = int(port)
         self.max_ticks = int(max_ticks)
         self.speed = float(speed)
+        # Ask the operator before every physical deployment by default.
+        self.confirm = bool(confirm)
         self._log = log or (lambda *_args: None)
         self.surface = GuiSurface(__import__("secrets").token_urlsafe(24), log=log)
         self.controller = ExecutionController(WindowsGuiBackend(), dry_run=True, log=log)
@@ -340,9 +387,11 @@ class GuiSimRunner:
             "tick": 0, "maxTicks": self.max_ticks,
             "regulationTicks": REGULATION_TICKS,
             "result": None, "players": None, "units": [], "decision": None,
+            "pendingApproval": None, "confirmDeployments": self.confirm,
             "stats": {"decisions": 0, "deployments": 0, "rejected": 0,
                       "physicalInputEvents": 0, "confirmedDeployments": 0,
                       "simulatedActions": 0, "dryRunActions": 0,
+                      "declinedDeployments": 0, "approvalsRequired": self.confirm,
                       "waits": 0, "successfulActions": 0, "rejectedActions": 0,
                       "lastLatencyMs": None, "medianLatencyMs": None,
                       "visionLatencyMs": None, "executionLatencyMs": None,
@@ -359,12 +408,16 @@ class GuiSimRunner:
     def set_net(self, net):
         self.net = net
 
-    def configure(self, *, speed=None, dry_run=None) -> tuple[bool, str]:
+    def configure(self, *, speed=None, dry_run=None, confirm=None) -> tuple[bool, str]:
         with self._lock:
             if dry_run is not None and not isinstance(dry_run, bool):
                 return False, "dryRun must be true or false"
+            if confirm is not None and not isinstance(confirm, bool):
+                return False, "confirm must be true or false"
             if dry_run is not None and self.worker_active and dry_run != self.controller.dry_run:
                 return False, "Stop the match before changing the input setting."
+            if confirm is not None and self.worker_active and confirm != self.confirm:
+                return False, "Stop the match before changing the approval setting."
             if speed is not None:
                 try:
                     value = float(speed)
@@ -375,8 +428,12 @@ class GuiSimRunner:
                 self.speed = value
             if dry_run is not None:
                 self.controller.set_dry_run(bool(dry_run))
+            if confirm is not None:
+                self.confirm = bool(confirm)
             self.state["speed"] = self.speed
             self.state["dryRun"] = self.controller.dry_run
+            self.state["confirmDeployments"] = self.confirm
+            self.state["stats"]["approvalsRequired"] = self.confirm
         return True, "execution configuration updated"
 
     @property
@@ -589,6 +646,27 @@ class GuiSimRunner:
             state["dryRun"] = self.controller.dry_run
             return state
 
+    def _await_approval(self, run, request, env) -> bool:
+        """Prompt the operator on the test surface; True only on an explicit yes."""
+        with self._cond:
+            self.state["pendingApproval"] = {
+                "matchId": request.match_id,
+                "decisionId": request.decision_id,
+                "cardName": request.card_name,
+                "slot": request.slot,
+                "tile": list(request.tile or ()),
+                "probability": request.probability,
+                "elixir": round(float(env.get_elixir_for_team(0)), 2),
+            }
+            self.state["message"] = f"Waiting for approval: deploy {request.card_name}?"
+            self._cond.notify_all()
+        try:
+            return self.surface.wait_for_approval(request, run["stop"])
+        finally:
+            with self._cond:
+                self.state["pendingApproval"] = None
+                self._cond.notify_all()
+
     # ---------------------------------------------------------------- worker
     def _worker(self, run):
         env = None
@@ -599,7 +677,7 @@ class GuiSimRunner:
             obs = env.get_observation_for_team(0)
             hidden = (torch.zeros(1, LSTM_HIDDEN, device=self.device),
                       torch.zeros(1, LSTM_HIDDEN, device=self.device))
-            decisions = deployments = rejected = waits = 0
+            decisions = deployments = rejected = waits = declined = 0
             physical_events = confirmed_deployments = dry_actions = 0
             dry_run = run.get("dry_run", self.controller.dry_run)
             done = False
@@ -653,14 +731,25 @@ class GuiSimRunner:
                 exec_started = time.perf_counter()
                 mark = self.surface.click_mark()
                 physical = valid and not wait and not dry_run
-                if physical:
+                approved = True
+                approval_ms = 0.0
+                if physical and self.confirm:
+                    asked_at = time.perf_counter()
+                    approved = self._await_approval(run, request, env)
+                    approval_ms = (time.perf_counter() - asked_at) * 1000.0
+                if physical and approved:
                     with self._cond:
                         self.state["pendingAction"] = {"matchId": request.match_id, "decisionId": decision_id}
                     armed = self.surface.wait_until_armed(request, run["stop"])
                 else:
                     armed = True
-                request.capture_age_ms = (time.perf_counter() - started) * 1000.0
-                if armed and not run["stop"].is_set():
+                # The engine is frozen while the prompt is up, so the wait does not
+                # age the observation; only the decision and dispatch time do.
+                request.capture_age_ms = (time.perf_counter() - started) * 1000.0 - approval_ms
+                if physical and not approved:
+                    receipt = ActionReceipt(request, False, "operator declined this deployment",
+                                            dry_run=dry_run)
+                elif armed and not run["stop"].is_set():
                     receipt = self.controller.submit(request)
                 else:
                     receipt = ActionReceipt(request, False, "local GUI did not acknowledge the current action", dry_run=dry_run)
@@ -676,7 +765,10 @@ class GuiSimRunner:
                     receipt.confirmation = message
                 with self._cond:
                     self.state.pop("pendingAction", None)
-                execution_ms = (time.perf_counter() - exec_started) * 1000.0 if physical else None
+                # Prompt time is not execution latency, and a declined play sends
+                # no input at all.
+                execution_ms = ((time.perf_counter() - exec_started) * 1000.0
+                                if physical and approved else None)
                 accepted = False
                 elixir_before = float(env.get_elixir_for_team(0))
                 if run["stop"].is_set() or self.controller.emergency_active:
@@ -684,6 +776,12 @@ class GuiSimRunner:
                 elif wait:
                     result = env.step(slot, x, y, SKIP)
                     waits += 1
+                    done = bool(result.done)
+                elif not approved:
+                    # A veto skips this deployment: the clock advances, the match
+                    # keeps running and no click is ever sent.
+                    result = env.step(len(hand), 0.0, 0.0, SKIP)
+                    declined += 1
                     done = bool(result.done)
                 elif not valid:
                     # Step the engine cleanly as a no-op wait so invalid policy
@@ -746,6 +844,8 @@ class GuiSimRunner:
                     "probability": round(probability, 5),
                     "valid": valid, "validation": reasons,
                     "wait": wait,
+                    "approvalRequired": bool(physical and self.confirm),
+                    "declined": bool(physical and not approved),
                     "accepted": accepted,
                     "confirmed": bool(accepted and clicks_received),
                     "elixirBefore": round(elixir_before, 3),
@@ -767,6 +867,8 @@ class GuiSimRunner:
                 stats = {
                     "decisions": decisions, "deployments": deployments,
                     "rejected": rejected, "waits": waits,
+                    "declinedDeployments": declined,
+                    "approvalsRequired": self.confirm,
                     "successfulActions": confirmed_deployments,
                     "physicalInputEvents": physical_events,
                     "confirmedDeployments": confirmed_deployments,
