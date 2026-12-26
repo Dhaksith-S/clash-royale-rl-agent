@@ -39,6 +39,7 @@ class MatchState:
 
     in_match: bool = False
     matches_seen: int = 0
+    matches_completed: int = 0
     frames_in_match: int = 0
     frames_skipped: int = 0
 
@@ -65,6 +66,8 @@ class MatchState:
                 self._agree = 0
                 if looks_live:
                     self.matches_seen += 1
+                else:
+                    self.matches_completed += 1
                 for callback in self._listeners:
                     callback(self.in_match)
 

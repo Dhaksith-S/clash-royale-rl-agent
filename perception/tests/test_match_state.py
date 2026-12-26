@@ -80,3 +80,18 @@ def test_kept_fraction_reports_what_was_skipped():
     assert state.frames_skipped == 5
     assert state.frames_in_match == 5
     assert state.kept_fraction == 0.5
+
+
+def test_counts_completed_matches_only_on_sustained_exit():
+    state = MatchState(enter_hold=2, exit_hold=3)
+    feed(state, ["lobby"] * 5)
+    assert state.matches_completed == 0
+    feed(state, ["in_game"] * 3 + ["unknown", "unknown", "in_game"])
+    assert state.matches_seen == 1
+    assert state.matches_completed == 0
+    feed(state, ["lobby"] * 3)
+    assert state.matches_completed == 1
+    feed(state, ["in_game"] * 2 + ["lobby"] * 3 + ["in_game"] * 2 + ["lobby"] * 3)
+    assert state.matches_seen == 3
+    assert state.matches_completed == 3
+

@@ -600,10 +600,18 @@ def main() -> int:
                     help="actually tap. Without it the loop only watches.")
     ap.add_argument("--actuator", choices=("bluestacks", "windows"), default="bluestacks",
                     help="input backend; Windows uses screen coordinates and Esc to stop")
+    ap.add_argument("--dry-run-actuator", action="store_true",
+                    help="instantiate the Windows actuator in dry-run mode to verify live "
+                         "screen coordinates without sending mouse clicks")
+    ap.add_argument("--click-hold-ms", type=float, default=40.0,
+                    help="Windows mouse button hold duration between press and release (ms)")
     ap.add_argument("--calibration", type=Path,
                     help="Windows capture-crop profile; defaults to the transferred GPG profile")
     ap.add_argument("--battle-mode", choices=("training-camp", "friendly-battle"),
                     help="confirm the match type before enabling real input")
+    ap.add_argument("--max-matches", type=int, default=None,
+                    help="stop automatically after this many completed matches "
+                         "(defaults to 1 when --act is enabled; max 5 for --act demo)")
     ap.add_argument("--window", default="BlueStacks App Player")
     ap.add_argument("--serial", action="store_true",
                     help="run perception inline instead of on its own thread. "
@@ -686,6 +694,8 @@ def main() -> int:
         value = getattr(args, name)
         if value is not None and (not math.isfinite(value) or value <= 0):
             ap.error(f"--{name.replace('_', '-')} must be finite and positive")
+    if not math.isfinite(args.click_hold_ms) or args.click_hold_ms < 0:
+        ap.error("--click-hold-ms must be finite and non-negative")
 
     if args.frames and args.act:
         raise SystemExit("--act makes no sense while replaying a recording")
@@ -698,6 +708,17 @@ def main() -> int:
         ap.error("--ensure-match requires --act --actuator bluestacks --battle-mode training-camp")
     if args.frames and args.actuator == "windows":
         ap.error("--actuator windows requires a live window")
+    if args.dry_run_actuator and (args.act or args.frames or args.actuator != "windows"):
+        ap.error("--dry-run-actuator requires live --actuator windows without --act or --frames")
+    if args.max_matches is not None:
+        if args.frames:
+            ap.error("--max-matches is only for live runs, not --frames")
+        if args.max_matches < 1:
+            ap.error("--max-matches must be at least 1")
+        if args.act and args.max_matches > 5:
+            ap.error("--max-matches is capped at 5 for --act demo runs")
+    elif args.act:
+        args.max_matches = 1
     checkpoint_policy = None
     if args.policy == "checkpoint":
         if args.ckpt is None or not args.ckpt.is_file():
@@ -771,10 +792,16 @@ def main() -> int:
         ensure_in_match(detector)
 
     actuator = None
-    if args.act and args.actuator == "windows":
+    if args.actuator == "windows" and (args.act or args.dry_run_actuator):
         from actuator_windows import WindowsActuator
-        actuator = WindowsActuator(args.window, source, dry_run=not args.act,
-                                   calibration=args.calibration)
+        actuator = WindowsActuator(
+            args.window, source, dry_run=not args.act,
+            calibration=args.calibration,
+            hold_s=args.click_hold_ms / 1000.0)
+        cal_label = str(args.calibration) if args.calibration else "default GPG crop profile"
+        print(f"Windows calibration: {cal_label}")
+        print(f"Windows click hold: {args.click_hold_ms:.0f} ms "
+              f"({'live SendInput' if args.act else 'dry run - no clicks sent'})")
         print("Global stop key: Esc")
     elif args.act:
         actuator = AdbActuator(dry_run=not args.act)
@@ -1010,6 +1037,7 @@ def main() -> int:
     next_due = t0
     last_observed = None
     last_policy_board = last_policy_match = None
+    started_seen = completed_seen = 0
     next_replay_decision = float("-inf")
     n = slow = stale = 0
     last_gs = None
@@ -1092,10 +1120,21 @@ def main() -> int:
                 confirmer.observe(gs, time.perf_counter())
                 last_observed = board_index
 
-            in_game = gs.match_id is not None
-            if args.act and match.matches_seen and not match.in_match:
-                print("Match ended; stopping input")
-                break
+            if match.matches_seen > started_seen:
+                started_seen = match.matches_seen
+                cap = f"/{args.max_matches}" if args.max_matches is not None else ""
+                print(f"=== Demo match {started_seen}{cap} started ===", flush=True)
+            if match.matches_completed > completed_seen:
+                completed_seen = match.matches_completed
+                confirmer.close_all()
+                cap = f"/{args.max_matches}" if args.max_matches is not None else ""
+                if args.max_matches is not None and completed_seen >= args.max_matches:
+                    print(f"=== Completed {completed_seen}{cap} demo match(es); stopping ===",
+                          flush=True)
+                    break
+                print(f"=== Match {completed_seen}{cap} ended; waiting for next match "
+                      "(Esc to stop) ===", flush=True)
+            in_game = match.in_match and gs.match_id is not None
             fresh = board_index != last_policy_board and age_ms <= MAX_STALENESS_MS
             policy_ms = None
             if in_game and fresh:
@@ -1234,6 +1273,10 @@ def main() -> int:
             print(f"mirror, last build fabricated: "
                   f"{', '.join(policy.last_gaps.fabricated()) or 'nothing'}")
     print(f"\n{gate.summary()}")
+    if args.max_matches is not None or match.matches_seen:
+        limit = f"/{args.max_matches}" if args.max_matches is not None else ""
+        print(f"matches completed: {match.matches_completed}{limit} "
+              f"(started: {match.matches_seen})")
     print(f"taps issued: {len(actuator.taps) if actuator is not None else 0}"
           f"{'' if args.act else ' (dry run - none sent)'}")
     if actuator is not None and (actuator.dropped or actuator.errors):

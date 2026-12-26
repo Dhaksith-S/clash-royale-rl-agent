@@ -3,14 +3,14 @@
   "frame_width": 1920,
   "frame_height": 1080,
   "homography": [
-    0.036271921711440655,
-    -8.020108274548317e-05,
-    -25.586839067441765,
-    0.00039056845693547084,
-    -0.05419920030056878,
-    41.527388902891104,
-    3.5112366418464376e-05,
-    -2.8457458982637676e-05,
+    0.03884608529392912,
+    -0.0003553065351026024,
+    -28.62225656918781,
+    0.00015608914084239145,
+    -0.0538770652452418,
+    41.13473019355436,
+    2.6014856807067422e-05,
+    -5.300421934051602e-05,
     1.0
   ],
   "anchors_screen": {
@@ -91,6 +91,6 @@
       52
     ]
   },
-  "reprojection_error_tiles": 0.7831523914544639,
-  "_comment": "Calibration for ONE capture resolution. Every pixel constant here is invalidated by a resolution change, which is why frame_width/frame_height are part of the profile and asserted on load."
+  "reprojection_error_tiles": 0.6691878244153803,
+  "_comment": "Calibration for ONE capture resolution. Refitted 2026-12-26 using the four Princess towers against include/core/ArenaLayout.h (3.0/14.0, 6.0/27.0); the prior 2026-07-30 fit used pre-ArenaLayout coordinates (4.0/14.0, king 9.0) which shifted left-lane clicks by 1.0-1.6 tiles. Every pixel constant here is invalidated by a resolution change, which is why frame_width/frame_height are asserted on load."
 }

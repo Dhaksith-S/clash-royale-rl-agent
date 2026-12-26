@@ -97,6 +97,7 @@ class DebugWriter:
         self._last_frame_ms = float("-inf")
         self._log = (self.directory / "debug.jsonl").open("a", encoding="utf-8")
         self._lock = threading.Lock()
+        self._closed = False
         self.frames_written = 0
         self.lines_written = 0
 
@@ -237,12 +238,18 @@ class DebugWriter:
 
     def _write(self, record: dict) -> None:
         with self._lock:
+            if self._closed:
+                return
             self._log.write(json.dumps(record) + "\n")
             self._log.flush()
             self.lines_written += 1
 
     def close(self) -> None:
-        self._log.close()
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._log.close()
 
     def summary(self) -> str:
         return (f"debug: {self.lines_written} JSON lines, "
